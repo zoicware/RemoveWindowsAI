@@ -477,148 +477,148 @@ function Create-RestorePoint {
 }
 
 function Set-UwpAppRegistryEntry {
-    # modified to work in windows powershell from https://github.com/agadiffe/WindowsMize/blob/fe78912ccb1c83d440bd2123f5e43a6156fab31a/src/modules/applications/settings/public/Set-UwpAppSetting.ps1
-    <# 
-    .SYNOPSIS
-        Modifies UWP app registry entries in the settings.dat file.
-    
-    .EXAMPLE
-        PS> $setting = [PSCustomObject]@{
-                Name  = 'VideoAutoplay'
-                Value = '0'
-                Type  = '5f5e10b'
-            }
-        PS> $setting | Set-UwpAppRegistryEntry -FilePath $FilePath
-    #>
-
-    [CmdletBinding()]
-    param
-    (
-        [Parameter(ValueFromPipeline)]
-        $InputObject,
-        [string] $FilePath
+    param(
+        $settings,
+        [string]$filePath,
+        [array]$ProcessToStop
     )
 
-    begin {
-        $script:abort = $false
-        $AppSettingsRegPath = 'HKEY_USERS\APP_SETTINGS'
-        $RegContent = "Windows Registry Editor Version 5.00`n"
-
-        reg.exe UNLOAD $AppSettingsRegPath 2>&1 | Out-Null
-
-        $max = 30
-        $attempts = 0
-        $ProcessToStop = @(
-            'AppActions'
-            'SearchHost'
-            'FESearchHost'
-            'msedgewebview2'
-            'TextInputHost'
-            'VisualAssistExe'
-            'WebExperienceHostApp'
-            'WindowsMigration'
-            'WindowsBackupClient'
-            'SoftLandingTask'
-            'DesktopStickerEditorWin32Exe'
-            'CrossDeviceResume'
-            'DiscoveryHubApp'
-        )
-        Stop-Process -Name $ProcessToStop -Force -ErrorAction SilentlyContinue 
-        # do while is needed here because wait-process in this case is not working maybe cause its just a trash function lol
-        # using microsofts own example found in the docs does not work 
-        # https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/wait-process?view=powershell-7.5#example-1-stop-a-process-and-wait
-
-        # since we are trying multiple times while the processes are stopping this will work as soon as the file is freed 
-        do {
-            Start-Sleep -Milliseconds 200
-            reg.exe LOAD $AppSettingsRegPath $FilePath *>$null
-            $attempts++
-        } while ($LASTEXITCODE -ne 0 -and $attempts -lt $max)
     
-        if ($LASTEXITCODE -ne 0) {
-            Write-Status -msg 'Unable to load settings.dat' -errorOutput
-            $script:abort = $true
-            return 2
+    $script:abort = $false
+    $tempHive = 'HKU\APP_SETTINGS'
+
+    #to get around the unsupported custom type by wrappers use the native function that accepts it
+    #reg import also works but requires a .reg file
+    $win32Native = [int].Assembly.GetType('Microsoft.Win32.Win32Native')
+    $methods = $win32Native.GetMethods([System.Reflection.BindingFlags]'Static,NonPublic')
+
+    foreach ($method in $methods) {
+        if ($method.Name -eq 'RegCreateKeyEx') {
+            $createKeyMethod = $method
         }
+        elseif ($method.Name -eq 'RegSetValueEx' -and $method.GetParameters()[4].ParameterType -eq [byte[]]) {
+            $setValueMethod = $method
+        }
+    }
+    [GC]::Collect()
+    reg.exe unload $tempHive *>$null
+
+    $max = 30
+    $attempts = 0
+    
+    Stop-Process -Name $ProcessToStop -Force -ErrorAction SilentlyContinue 
+    # do while is needed here because wait-process in this case is not working maybe cause its just a trash function lol
+    # using microsofts own example found in the docs does not work 
+    # https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/wait-process?view=powershell-7.5#example-1-stop-a-process-and-wait
+
+    # since we are trying multiple times while the processes are stopping this will work as soon as the file is freed 
+    do {
+        Start-Sleep -Milliseconds 200
+        reg.exe load $tempHive $filePath *>$null
+        $attempts++
+    } while ($LASTEXITCODE -ne 0 -and $attempts -lt $max)
+    
+    if ($LASTEXITCODE -ne 0) {
+        Write-Status -msg 'Unable to load settings.dat' -errorOutput
+        $script:abort = $true
+        return 2
+    }
       
+    if ($script:abort) {
+        return 2
     }
 
-    process {
-        if ($script:abort) {
-            return 2
-        }
-        $Value = $InputObject.Value
-        $Value = switch ($InputObject.Type) {
-            '5f5e10b' { 
-                # Single byte for boolean
-                '{0:x2}' -f [byte][int]$Value
+    $usersKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::Users, [Microsoft.Win32.RegistryView]::Default)
+
+    foreach ($setting in $settings) {
+        $typeId = [Convert]::ToInt32($setting.Type, 16)
+
+        [byte[]]$valueBytes = switch ($setting.Type) {
+            '5f5e10b' {
+                [byte][int]$setting.Value
             }
-            '5f5e10c' { 
-                # Unicode string 
-                $bytes = [System.Text.Encoding]::Unicode.GetBytes($Value + "`0")
-                ($bytes | ForEach-Object { '{0:x2}' -f $_ }) -join ' ' 
+            '5f5e10c' {
+                [System.Text.Encoding]::Unicode.GetBytes($setting.Value + "`0")
             }
-            '5f5e104' { 
-                # Int32
-                $bytes = [BitConverter]::GetBytes([int]$Value)
-                ($bytes | ForEach-Object { '{0:x2}' -f $_ }) -join ' '
+            '5f5e104' {
+                [BitConverter]::GetBytes([int]$setting.Value)
             }
-            '5f5e105' { 
-                # UInt32
-                $bytes = [BitConverter]::GetBytes([uint32]$Value)
-                ($bytes | ForEach-Object { '{0:x2}' -f $_ }) -join ' '
+            '5f5e105' {
+                [BitConverter]::GetBytes([uint32]$setting.Value)
             }
-            '5f5e106' { 
-                # Int64
-                $bytes = [BitConverter]::GetBytes([int64]$Value)
-                ($bytes | ForEach-Object { '{0:x2}' -f $_ }) -join ' '
+            '5f5e106' {
+                [BitConverter]::GetBytes([int64]$setting.Value)
             }
         }
 
-        $Value = $Value -replace '\s+', ','
-    
-        # create timestamp for remaining bytes
+        #expected format is value + filtime
         $timestampBytes = [BitConverter]::GetBytes([int64](Get-Date).ToFileTime())
-        $Timestamp = ($timestampBytes | ForEach-Object { '{0:x2}' -f $_ }) -join ','
-    
-        # build registry content
-        if ($InputObject.Path) {
-            $RegKey = "$($AppSettingsRegPath)\$($InputObject.Path)"
+        [byte[]]$dataBytes = $valueBytes + $timestampBytes
+
+        if ($setting.Path) {
+            $keyPath = $setting.Path
         }
         else {
             try {
-                $RegKey = (Get-ChildItem "registry::$AppSettingsRegPath" -Recurse -ErrorAction Stop | Where-Object { $_.pschildname -like '*Evoke' }).Name
-                if (!$RegKey) {
+                $keyPath = (Get-ChildItem "registry::$tempHive" -Recurse -ErrorAction Stop | Where-Object { $_.pschildname -like '*Evoke' }).Name
+                if (!$keyPath) {
                     #go to catch when regkey is empty too
                     throw
+                }
+                else {
+                    #get 2 subkeys down for RegCreateKeyEx args
+                    $keyPath = ($keyPath -split '\\', 3)[2]
                 }
             }
             catch {
                 #early return when user has older version of photos app that doesnt have ai features
                 [gc]::Collect()
-                reg.exe UNLOAD $AppSettingsRegPath *>$null
+                reg.exe UNLOAD $tempHive *>$null
                 $script:abort = $true
                 return 1
             }
-            
         }
-        $RegContent += "`n[$RegKey]
-        ""$($InputObject.Name)""=hex($($InputObject.Type)):$Value,$Timestamp`n" -replace '(?m)^ *'
-    }
 
-    end {
-        if ($script:abort) {
-            return 1
+        #https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regcreatekeyexa
+        $createArgs = [object[]]@(
+            $usersKey.Handle
+            "$(Split-Path $tempHive -Leaf)\$keyPath"
+            0
+            [string]$null
+            0
+            0xF003F
+            $null
+            [Microsoft.Win32.SafeHandles.SafeRegistryHandle]::new([IntPtr]::Zero, $true)
+            0
+        )
+
+        if ($createKeyMethod.Invoke($null, $createArgs) -ne 0) {
+            # Write-Host "Failed to create key $keyPath"
+            # continue
         }
-        [gc]::Collect()
-        $SettingRegFilePath = "$($tempDir)uwp_app_settings.reg"
-        $RegContent | Out-File -FilePath $SettingRegFilePath
 
-        reg.exe IMPORT $SettingRegFilePath 2>&1 | Out-Null
-        reg.exe UNLOAD $AppSettingsRegPath | Out-Null
+        $keyHandle = $createArgs[7]
 
-        Remove-Item -Path $SettingRegFilePath
+        $setArgs = [object[]]@(
+            $keyHandle
+            $setting.Name
+            0
+            [Microsoft.Win32.RegistryValueKind]$typeId
+            , $dataBytes
+            $dataBytes.Length
+        )
+
+        if ($setValueMethod.Invoke($null, $setArgs) -ne 0) {
+            # Write-Host "Failed to set $($setting.Name)"
+        }
+
+        $keyHandle.Close()
     }
+    
+    $usersKey.Close()
+    [gc]::Collect()
+    reg.exe unload $tempHive *>$null
+
 }
 
 #function to edit group policies's pol file that contains all policies found in group policy editor 
@@ -1874,53 +1874,55 @@ public class TaskbarUnpinByAumid {
             'ImageCategorizationIsEnabledQCOM'
             'ICloud-InWin10-IsEnabled'
         )
+        $settings = @()
         foreach ($name in $photosSettingsBooleans) {
-            $setting = [PSCustomObject]@{
+            $settings += [PSCustomObject]@{
                 Name  = $name
                 Value = @('0', '1')[$revert] # 0 = disable    1 = enable
                 Type  = '5f5e10b'
             }
-            $result = $setting | Set-UwpAppRegistryEntry -FilePath $uwpPhotosSettings
-            if ($result -eq 1) {
-                #photos app may have never been opened before on this machine so open it once to create the settings.dat structure
-                Write-Status -msg 'Opening Photos App once to apply changes!' -warningOutput
-
-                #wait for photos app to fully open
-                try {
-                    $photos = Start-Process 'ms-photos:' -PassThru -ErrorAction Stop
-                }
-                catch {
-                    #this version of photos is a weird placeholder app that requires the user to install the latest version from the store
-                    Write-Status -msg 'This version of Photos App needs to be fully updated from the store to unlock AI features...' -errorOutput
-                    taskkill.exe /im Microsoft.Lightbox.exe /f *>$null
-                    break
-                }
-                
-                #on slow machines this will kill photos app too soon not allowing it to write to settings.dat creating the structure 
-                #so wait here until settings.dat is larger than 8kb (default size for all settings.dat files)
-                Write-Status -msg 'Waiting 1 minute max...'
-                $maxTimeOut = 0
-                while (((Get-Item $uwpPhotosSettings).Length -eq 8192) -and $maxTimeOut -lt 60) {
-                    Start-Sleep 1
-                    $photos.Refresh()
-                    $maxTimeOut++
-                }
-                taskkill.exe /im Photos.exe /f *>$null
-
-                if ($maxTimeOut -ge 60) {
-                    Write-Status -msg 'Max timeout reached! Photos app was most likely updating while this script was running... reboot and run this again to apply!' -errorOutput
-                    break
-                }
-                
-                #now retry and if it fails again then this version doesnt have ai features
-                $result = $setting | Set-UwpAppRegistryEntry -FilePath $uwpPhotosSettings
-                if ($result -eq 1) {
-                    Write-Status -msg 'No AI Features in this version of Photos...' -errorOutput
-                    break
-                }
-            }
-             
         }
+       
+        $result = Set-UwpAppRegistryEntry -FilePath $uwpPhotosSettings -settings $settings -ProcessToStop 'Photos'
+        if ($result -eq 1) {
+            #photos app may have never been opened before on this machine so open it once to create the settings.dat structure
+            Write-Status -msg 'Opening Photos App once to apply changes!' -warningOutput
+
+            #wait for photos app to fully open
+            try {
+                $photos = Start-Process 'ms-photos:' -PassThru -ErrorAction Stop
+            }
+            catch {
+                #this version of photos is a weird placeholder app that requires the user to install the latest version from the store
+                Write-Status -msg 'This version of Photos App needs to be fully updated from the store to unlock AI features...' -errorOutput
+                taskkill.exe /im Microsoft.Lightbox.exe /f *>$null
+                break
+            }
+                
+            #on slow machines this will kill photos app too soon not allowing it to write to settings.dat creating the structure 
+            #so wait here until settings.dat is larger than 8kb (default size for all settings.dat files)
+            Write-Status -msg 'Waiting 1 minute max...'
+            $maxTimeOut = 0
+            while (((Get-Item $uwpPhotosSettings).Length -eq 8192) -and $maxTimeOut -lt 60) {
+                Start-Sleep 1
+                $photos.Refresh()
+                $maxTimeOut++
+            }
+            taskkill.exe /im Photos.exe /f *>$null
+
+            if ($maxTimeOut -ge 60) {
+                Write-Status -msg 'Max timeout reached! Photos app was most likely updating while this script was running... reboot and run this again to apply!' -errorOutput
+                break
+            }
+                
+            #now retry and if it fails again then this version doesnt have ai features
+            $result = Set-UwpAppRegistryEntry -FilePath $uwpPhotosSettings -settings $settings
+            if ($result -eq 1) {
+                Write-Status -msg 'No AI Features in this version of Photos...' -errorOutput
+                break
+            }
+        }
+              
     }
 
     
@@ -1928,6 +1930,21 @@ public class TaskbarUnpinByAumid {
     #disable app actions
     #method credit : https://github.com/agadiffe/WindowsMize
     $settingsDat = "$env:LOCALAPPDATA\Packages\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\Settings\settings.dat"
+    $ProcessToStop = @(
+        'AppActions'
+        'SearchHost'
+        'FESearchHost'
+        'msedgewebview2'
+        'TextInputHost'
+        'VisualAssistExe'
+        'WebExperienceHostApp'
+        'WindowsMigration'
+        'WindowsBackupClient'
+        'SoftLandingTask'
+        'DesktopStickerEditorWin32Exe'
+        'CrossDeviceResume'
+        'DiscoveryHubApp'
+    )
 
     if (Test-Path $settingsDat) {
         Write-Status -msg "$(@('Disabling','Enabling')[$revert]) App Actions..."
@@ -1949,7 +1966,7 @@ public class TaskbarUnpinByAumid {
                 Type  = '5f5e10b'
             }
             
-            $setting | Set-UwpAppRegistryEntry -FilePath $settingsDat
+            Set-UwpAppRegistryEntry -FilePath $settingsDat -settings $setting -ProcessToStop $ProcessToStop
         }
      
     }
@@ -1976,7 +1993,6 @@ public class TaskbarUnpinByAumid {
     $settingsDat = "$env:LOCALAPPDATA\Packages\Microsoft.ScreenSketch_8wekyb3d8bbwe\Settings\settings.dat"
     if (Test-Path $settingsDat) {
         Write-Status -msg "$(@('Disabling','Enabling')[$revert]) Click to Do in Snipping Tool..."
-        Stop-Process -Name SnippingTool -Force -ErrorAction SilentlyContinue
         $setting = [PSCustomObject]@{
             Name  = 'DeviceHasNpu'
             Path  = 'LocalState'
@@ -1984,7 +2000,7 @@ public class TaskbarUnpinByAumid {
             Type  = '5f5e104'
         }
             
-        $setting | Set-UwpAppRegistryEntry -FilePath $settingsDat
+        Set-UwpAppRegistryEntry -FilePath $settingsDat -settings $setting -ProcessToStop 'SnippingTool'
     }
 
     #remove the ask copilot button from desktop spotlight
