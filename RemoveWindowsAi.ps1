@@ -1184,7 +1184,7 @@ function Disable-Registry-Keys {
             }
         }
     }
-    
+
     #new context menu customization reg key
     Reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\ContextMenu\Preferences\extensions\Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe' /v 'Enabled' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     Reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\ContextMenu\DefaultState\extensions\Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe' /v 'Enabled' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
@@ -2476,6 +2476,17 @@ function Remove-AI-Appx-Packages {
             'MicrosoftCorporationII.WinML.Qualcomm*'
             'WindowsWorkload.EP.Intel.OpenVINO*'
             'WindowsWorkload.OnnxRuntime*'
+            'WindowsWorkload.Data.ImageCreation*'
+            'WindowsWorkload.Data.ImageProcessing*'
+            'WindowsWorkload.Data.ImageTransform*'
+            'WindowsWorkload.Data.Vision*'
+            'WindowsWorkload.FaceAnalysis*'
+            'WindowsWorkload.ImageGenerator*'
+            'WindowsWorkload.ImageObjectExtractor*'
+            'WindowsWorkload.ImageObjectRemover*'
+            'WindowsWorkload.ImageScaler*'
+            'WindowsWorkload.ImageSegmentation*'
+            'WindowsWorkload.Parallax*'
         )
 
         if ($backup) {
