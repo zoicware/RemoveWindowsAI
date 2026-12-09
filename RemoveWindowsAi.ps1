@@ -893,6 +893,7 @@ function Disable-Registry-Keys {
         'DisableAgentConnectors'
         'DisableAgentWorkspaces'
         'DisableRemoteAgentConnectors'
+        #'DisableCopilotPinScreen' only for insiders right now https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#disablecopilotpinscreen
     )
     foreach ($name in $valueNamesHKLM) {
         $obj = [PSCustomObject]@{
