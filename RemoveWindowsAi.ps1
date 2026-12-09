@@ -3406,11 +3406,49 @@ Get-ScheduledTask -TaskName "*Office Actions Server*" -ErrorAction SilentlyConti
         "
         
         Run-Trusted -command $command -psversion $psversion
+
+        Write-Status -msg 'Disabling AI Event Viewer Logs and ETW Providers...'
         #disable windows ai event viewer logs
-        wevtutil sl Microsoft-Windows-AI-ModelContextProtocol/Admin /e:false *>$null
-        wevtutil sl Microsoft-Windows-AI-Platform/Admin /e:false *>$null
-        wevtutil sl Microsoft-Windows-AI-ModelContextProtocol/Operational /e:false *>$null
-        wevtutil sl Microsoft-Windows-AI-Platform/Operational /e:false *>$null
+        $aiEventLogs = @(
+            'Microsoft-Windows-AI-Platform/Operational',
+            'Microsoft-Windows-AI-Platform/Admin',
+            'Microsoft-Windows-AI-ModelContextProtocol/Admin',
+            'Microsoft-Windows-AI-ModelContextProtocol/Operational',
+            'Microsoft-Windows-AgentConnector-FileSearch/Admin',
+            'Microsoft-Windows-AgentConnector-FileSearch/Operational',
+            'Microsoft-Windows-AgentConnector-FilesAgent/Admin',
+            'Microsoft-Windows-AgentConnector-FilesAgent/Operational',
+            'Microsoft-Windows-AgentConnector-Settings/Admin',
+            'Microsoft-Windows-AgentConnector-Settings/Operational'
+        )
+        foreach ($log in $aiEventLogs) {
+            wevtutil sl $log /e:false *>$null
+        }
+        
+        #ensure all etw providers are also disabled
+        $aiproviders = @(
+            'Microsoft-Windows-AgenticPlatform-IsoEnvBroker',
+            'Microsoft-Windows-AI-ModelContextProtocol',
+            'Microsoft-Windows-AI-Platform',
+            'Microsoft-Windows-AgentConnector-FilesAgent',
+            'Microsoft-Windows-AgentConnector-FileSearch',
+            'Microsoft-Windows-AgentConnector-Settings'
+        )
+        $providers = Get-NetEventProvider -ShowInstalled | Select-Object -Property * | Where-Object { $aiproviders -contains $_.name }
+        if ($providers) {
+            foreach ($provider in $providers) {
+                #get provider reg path to disable in all sessions
+                $paths = Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\WMI\Autologger' -Recurse | Where-Object { $_.name -like "*$($provider.Guid)*" }
+                if ($paths) {
+                    foreach ($path in $paths) {
+                        Reg.exe add $path.Name /v 'Enabled' /t REG_DWORD /d '0' /f *>$null
+                    }
+                }
+                #needs trusted installer priv to remove locked by eventlog service 
+                $command = "Remove-EtwTraceProvider $($provider.Guid)"
+                Run-Trusted -command $command
+            }
+        }
     }
     
 }
