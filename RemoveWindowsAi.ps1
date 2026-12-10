@@ -3331,6 +3331,9 @@ function Hide-AI-Components {
     #hide ai components in immersive settings
     Write-Status -msg "$(@('Hiding','Unhiding')[$revert]) Ai Components in Settings..."
 
+    #all pages extracted from SystemSettings.dll in immersivecontrolpanel
+    #NOTE: a9 = recall 
+    $aiSettingsPages = 'aicomponents;appactions;a9;agenttools;clicktodo;personalization-copilot;personalization-textinput-copilot-hardwarekey;privacy-systemaimodels;recall;recall-advanced;'
     $existingSettings = try { Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' -Name 'SettingsPageVisibility' -ErrorAction SilentlyContinue }catch {}
     #early return if the user has already customized this with showonly rather than hide, in this event ill assume the user has knowledge of this key and aicomponents is likely not shown anyway
     if ($existingSettings -like '*showonly*') {
@@ -3340,9 +3343,9 @@ function Hide-AI-Components {
     
     if ($revert) {
         #if the key is not just hide ai components then just remove it and retain the rest
-        if ($existingSettings -ne 'hide:aicomponents;appactions;') {
+        if ($existingSettings -ne "hide:$aiSettingsPages") {
             #in the event that this is just aicomponents but multiple times newkey will just be hide: which is valid
-            $newKey = $existingSettings -replace 'aicomponents;appactions;', ''
+            $newKey = $existingSettings -replace "$aiSettingsPages", ''
             Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' /v 'SettingsPageVisibility' /t REG_SZ /d $newKey /f >$null
         }
         else {
@@ -3350,20 +3353,20 @@ function Hide-AI-Components {
         }
     }
     else {
-        if ($existingSettings -and $existingSettings -notlike '*aicomponents;*') {
+        if ($existingSettings -and $existingSettings -notlike "*$aiSettingsPages*") {
            
             if (!($existingSettings.endswith(';'))) {
                 #doesnt have trailing ; so need to add it 
-                $newval = $existingSettings + ';aicomponents;appactions;'
+                $newval = $existingSettings + ";$aiSettingsPages"
             }
             else {
-                $newval = $existingSettings + 'aicomponents;appactions;'
+                $newval = $existingSettings + $aiSettingsPages
             }
             
             Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' /v 'SettingsPageVisibility' /t REG_SZ /d $newval /f >$null
         }
         elseif ($existingSettings -eq $null) {
-            Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' /v 'SettingsPageVisibility' /t REG_SZ /d 'hide:aicomponents;appactions;' /f >$null
+            Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' /v 'SettingsPageVisibility' /t REG_SZ /d "hide:$aiSettingsPages" /f >$null
         }
        
     }
