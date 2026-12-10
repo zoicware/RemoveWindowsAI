@@ -2644,7 +2644,7 @@ foreach ($choice in $aipackagesarray) {
                 Add-LogInfo -logPath $logPath -info $Global:logInfo
             }
             else {
-                Write-Status -msg 'Packages Removed Sucessfully...'
+                Write-Status -msg 'Packages Removed Successfully...'
                 $Global:logInfo.Info = 'Removing Appx Packages'
                 $Global:logInfo.Result = 'Removal Success'
                 Add-LogInfo -logPath $logPath -info $Global:logInfo
@@ -2656,7 +2656,7 @@ foreach ($choice in $aipackagesarray) {
                 Write-Status -msg 'Use the Enable Logging Switch to Get More Info...'
             }
             else {
-                Write-Status -msg 'Packages Removed Sucessfully...'
+                Write-Status -msg 'Packages Removed Successfully...'
             }
         
         }
