@@ -144,7 +144,8 @@ photoviewer
 mspaint     
 snippingtool       
 notepad        
-photoslegacy 
+photoslegacy
+newpaintnoai
 ```
 
 

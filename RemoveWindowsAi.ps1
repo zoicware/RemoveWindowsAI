@@ -18,7 +18,7 @@ param(
     [switch]$AllOptions,
     [switch]$revertMode,
     [switch]$backupMode,
-    [ValidateSet('photoviewer', 'mspaint', 'snippingtool', 'notepad', 'photoslegacy')]
+    [ValidateSet('photoviewer', 'mspaint', 'snippingtool', 'notepad', 'photoslegacy', 'newpaintnoai')]
     [array]$InstallClassicApps,
     [switch]$RunWinUpdateRepair,
     [switch]$ExcludeOptions
@@ -3977,9 +3977,60 @@ function install-photoslegacy {
     }
 }
 
+function Install-NoAI-Paint {
+    param(
+        [switch]$revert = $false,
+        [string]$path
+    )
+
+
+    if (!$revert) {
+        #remove newer paint
+        Get-AppxPackage -Name 'Microsoft.Paint*' | Remove-AppxPackage 
+    
+        #add the self signed cert for 24h2 paint
+        $cerPath = "$path\24H2Paint\CN_Microsoft_Corporation__O_Microsoft_Corporation__L_Redmond__S_Washington__C_US.cer"
+        Import-Certificate -FilePath $cerPath -CertStoreLocation 'Cert:\LocalMachine\TrustedPeople' | Out-Null
+        Import-Certificate -FilePath $cerPath -CertStoreLocation 'Cert:\LocalMachine\Root' | Out-Null
+
+        #install the appx package
+        try {
+            Add-AppPackage "$path\24H2Paint\Microsoft.Paint_11.2302.20.0_x64__8wekyb3d8bbwe.appx" -ErrorAction Stop
+        }
+        catch {
+            Write-Status -msg "Unable to install 24H2 Paint: $_" -errorOutput
+        }
+        finally {
+            #remove certs regardless of successful install or not since they are only needed to install the package
+            $storePaths = @(
+                'Cert:\LocalMachine\Root'
+                'Cert:\LocalMachine\TrustedPeople'
+            )
+
+            foreach ($storePath in $storePaths) {
+                $certs = Get-ChildItem -Path $storePath
+
+                foreach ($cert in $certs) {
+                    $isSelfSigned = $cert.Subject -eq $cert.Issuer
+                    $isTestCert = $cert.Subject -like '*Paint24H2*' 
+
+                    if ($isSelfSigned -and $isTestCert) {
+                        Remove-Item -Path "$storePath\$($cert.Thumbprint)" -Force
+                    }
+                }
+            }
+        }
+
+    }
+    else {
+        Get-AppxPackage -Name 'Paint24H2*' | Remove-AppxPackage 
+    }
+
+}
+
 function install-classicapps {
     param(
-        [ValidateSet('photoviewer', 'mspaint', 'snippingtool', 'notepad', 'photoslegacy')]
+        [ValidateSet('photoviewer', 'mspaint', 'snippingtool', 'notepad', 'photoslegacy', 'newpaintnoai')]
         [array]$app
     )
 
@@ -4066,6 +4117,10 @@ function install-classicapps {
         'photoslegacy' {
             Write-Status -msg 'Installing Photos Legacy...'
             install-photoslegacy
+        }
+        'newpaintnoai' {
+            Write-Status -msg 'Installing Modern Paint Without AI Features...'
+            Install-NoAI-Paint -path $classicApps
         }
         Default {
             Write-Status -msg 'Unknown Classic App Option' -errorOutput
@@ -4674,6 +4729,7 @@ else {
         'Install-Classic-SnippingTool'
         'Install-Classic-Notepad'
         'Install-Photos-Legacy'
+        'Install-NoAI-Paint'
     )
 
     $classicAppsDescriptions = @{
@@ -4682,6 +4738,7 @@ else {
         'Install-Classic-SnippingTool' = 'Installs the classic Snipping Tool, replacing the modern Snip & Sketch app.'
         'Install-Classic-Notepad'      = 'Installs the classic Notepad from Windows 10, replacing the modern uwp version.'
         'Install-Photos-Legacy'        = 'Installs the legacy Windows Photos app from the Microsoft Store.'
+        'Install-NoAI-Paint'           = 'Installs modern UWP Paint from 24H2 before AI features were added. This package has been modified to pretend as a third-party app, this way Windows Update will not replace it.'
     }
 
     $functionDescriptions += $classicAppsDescriptions
@@ -5215,6 +5272,7 @@ else {
                         'Install-Classic-SnippingTool' { install-classicapps -app 'snippingtool' }
                         'Install-Classic-Notepad' { install-classicapps -app 'notepad' }
                         'Install-Photos-Legacy' { install-classicapps -app 'photoslegacy' }
+                        'Install-NoAI-Paint' { install-classicapps -app 'newpaintnoai' }
                     }
             
                     Start-Sleep -Milliseconds 500
