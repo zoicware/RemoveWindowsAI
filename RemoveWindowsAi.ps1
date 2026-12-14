@@ -91,6 +91,12 @@ if (!([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]:
 
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName System.Windows.Forms
+if (!('NativeMessageBox' -as [type])) {
+    Add-Type -Name 'NativeMessageBox' -Namespace '' -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern int MessageBox(IntPtr hWnd, string text, string caption, uint type);
+'@
+}
 
 #converts product state int to be human readable 
 function Convert-ProductState {
@@ -5716,9 +5722,17 @@ else {
                 Start-Sleep -Seconds 2
                 $progressWindow.Close()
         
-                $result = [System.Windows.MessageBox]::Show("AI removal process completed successfully!`n`nWould you like to restart your computer now to ensure all changes take effect?", 'Process Complete', [System.Windows.MessageBoxButton]::YesNo, [System.Windows.MessageBoxImage]::Question)
+                # MB_YESNO (0x4) + MB_ICONQUESTION (0x20) + MB_SETFOREGROUND (0x10000) + MB_TOPMOST (0x40000)
+                $messageBoxType = 0x50024
+
+                $result = [NativeMessageBox]::MessageBox(
+                    [IntPtr]::Zero,
+                    "AI removal process completed successfully!`n`nWould you like to restart your computer now to ensure all changes take effect?",
+                    'Process Complete',
+                    $messageBoxType
+                )
         
-                if ($result -eq [System.Windows.MessageBoxResult]::Yes) {
+                if ($result -eq 6) {
                     #cleanup code
                     try {
                         Remove-Item "$($tempDir)aiPackageRemoval.ps1" -Force -ErrorAction SilentlyContinue
@@ -5751,7 +5765,15 @@ else {
             }
             catch {
                 $progressWindow.Close()
-                [System.Windows.MessageBox]::Show("An error occurred: $($_.Exception.Message)", 'Error', [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Error)
+                # MB_OK (0x0) + MB_ICONERROR (0x10) + MB_SETFOREGROUND (0x10000) + MB_TOPMOST (0x40000)
+                $messageBoxType = 0x50010
+
+                [NativeMessageBox]::MessageBox(
+                    [IntPtr]::Zero,
+                    "An error occurred: $($_.Exception.Message)",
+                    'Error',
+                    $messageBoxType
+                ) 
             }
         })
 
