@@ -1,92 +1,3 @@
-function Run-Trusted([String]$command, $psversion) {
-
-    #modified from https://github.com/agadiffe/WindowsMize/blob/e64923ac8055f652c701e99da89a9b680070178e/src/modules/helper_functions/general/public/Invoke-CommandAsSystem.ps1
-    function New-SystemScheduledTask {
-        param(
-            [string]$Name,
-            [string]$command
-        )
-
-        $TaskTriggerParam = @{
-            ClassName = 'MSFT_TaskRegistrationTrigger' # at task creation/modification
-            Namespace = 'Root/Microsoft/Windows/TaskScheduler'
-        }
-        $Trigger = Get-CimClass @TaskTriggerParam -Verbose:$false
-
-        $TaskPath = '\'
-        $TaskAction = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -C `"$command`""
-        $TaskPrincipal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18'
-        $TaskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries
-
-        $ScheduledTaskParam = @{
-            TaskName  = $Name
-            TaskPath  = $TaskPath
-            Action    = $TaskAction
-            Trigger   = $Trigger
-            Principal = $TaskPrincipal
-            Settings  = $TaskSettings
-        }
-
-        Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $Name -Confirm:$false -ErrorAction 'SilentlyContinue'
-        Register-ScheduledTask @ScheduledTaskParam -Verbose:$false
-    }
-
-    function RunAsSystem {
-        param(
-            [string] $Command
-        )
-
-        $TaskData = New-SystemScheduledTask -Name 'RunAsSystem' -command $Command
-
-        while ((Get-ScheduledTask -TaskPath $TaskData.TaskPath -TaskName $TaskData.TaskName).State -eq 'Running') {
-            Start-Sleep -Seconds 0.1
-        }
-
-        Unregister-ScheduledTask -TaskPath $TaskData.TaskPath -TaskName $TaskData.TaskName -Confirm:$false 
-    }
-
-    $psexe = 'PowerShell.exe'
-
-    $checkSvc = Get-Service 'TrustedInstaller' -ErrorAction SilentlyContinue
-    if ($checkSvc -and $checkSvc.Status -eq 'Running') {
-        taskkill /im trustedinstaller.exe /f *>$null
-    }
-
-    # trusted installer proc not found (128) or access denied (1)
-    if ($LASTEXITCODE -eq 128 -or $LASTEXITCODE -eq 1 -or !$checkSvc) {
-        Write-Status -msg 'Failed to stop TrustedInstaller.exe... Using fallback method!' -warningOutput
-        RunAsSystem -Command $command
-        Start-Sleep 1
-        return 
-    }
-
-    #convert command to base64 to avoid errors with spaces
-    $bytes = [System.Text.Encoding]::Unicode.GetBytes($command)
-    $base64Command = [Convert]::ToBase64String($bytes)
-
-    #get bin path to revert later
-    $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='TrustedInstaller'"
-    $DefaultBinPath = $service.PathName
-    #make sure path is valid and the correct location
-    $trustedInstallerPath = "$env:SystemRoot\servicing\TrustedInstaller.exe"
-    if ($DefaultBinPath -ne $trustedInstallerPath) {
-        $DefaultBinPath = $trustedInstallerPath
-    }
-    #change bin to command
-    sc.exe config TrustedInstaller binPath= "cmd.exe /c $psexe -encodedcommand $base64Command" | Out-Null
-    #run the command
-    sc.exe start TrustedInstaller | Out-Null
-    #set bin back to default
-    sc.exe config TrustedInstaller binpath= "`"$DefaultBinPath`"" | Out-Null
-    try {
-        Stop-Service -Name TrustedInstaller -Force -ErrorAction Stop -WarningAction Stop
-    }
-    catch {
-        taskkill /im trustedinstaller.exe /f *>$null
-    }
-    
-}
-
 function SwapBytes32 {
     param([uint32]$x)
     $x = (($x -shr 16) -band 0xFFFFFFFF) -bor (($x -shl 16) -band 0xFFFFFFFF)
@@ -124,6 +35,56 @@ function Set-FeatureID {
     Reg.exe add "HKLM\SYSTEM\ControlSet001\Control\FeatureManagement\Overrides\8\$regID" /v 'EnabledState' /t REG_DWORD /d "$value" /f 
 }
 
+
+function Remove-Packages {
+    param(
+        [array]$packages
+    )
+
+    $provisioned = get-appxprovisionedpackage -online 
+    $appxpackage = get-appxpackage -allusers
+    $store = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore'
+    $users = @('S-1-5-18'); if (test-path $store) { $users += $((Get-ChildItem $store -ea 0 | Where-Object { $_ -like '*S-1-5-21*' }).PSChildName) }
+
+    #use eol trick to uninstall some locked packages
+    foreach ($choice in $packages) {
+        foreach ($appx in $($provisioned | Where-Object { $_.PackageName -like "*$choice*" })) {
+
+            $PackageName = $appx.PackageName 
+            $PackageFamilyName = ($appxpackage | Where-Object { $_.Name -eq $appx.DisplayName }).PackageFamilyName
+            New-Item "$store\Deprovisioned\$PackageFamilyName" -force
+     
+            Set-NonRemovableAppsPolicy -Online -PackageFamilyName $PackageFamilyName -NonRemovable 0
+            remove-appxprovisionedpackage -packagename $PackageName -online -allusers
+        }
+        foreach ($appx in $($appxpackage | Where-Object { $_.PackageFullName -like "*$choice*" })) {
+
+            $PackageFullName = $appx.PackageFullName
+            $PackageFamilyName = $appx.PackageFamilyName
+            New-Item "$store\Deprovisioned\$PackageFamilyName" -force
+            Set-NonRemovableAppsPolicy -Online -PackageFamilyName $PackageFamilyName -NonRemovable 0
+       
+            #remove inbox apps
+            $inboxApp = "$store\InboxApplications\$PackageFullName"
+            Remove-Item -Path $inboxApp -Force
+
+            #get all installed user sids for package due to not all showing up in reg
+            foreach ($user in $appx.PackageUserInformation) { 
+                $sid = $user.UserSecurityID.SID
+                New-Item "$store\EndOfLife\$sid\$PackageFullName" -force -verbose
+                remove-appxpackage -package $PackageFullName -User $sid 
+            } 
+            remove-appxpackage -package $PackageFullName -allusers
+
+            foreach ($sid in $users) { 
+                New-Item "$store\EndOfLife\$sid\$PackageFullName" -force
+            }  
+        }
+    }
+
+}
+
+
 $Global:tempDir = ([System.IO.Path]::GetTempPath())
 $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows NT\CurrentVersion')
 $OSBuild = "$($key.GetValue('CurrentBuild')).$($key.GetValue('UBR'))"
@@ -144,92 +105,7 @@ if ($CurrentCachedBuild -ne $OSBuild) {
 
     #run through checks for reinstalled ai
     #===================================================================================================
-    $code = @'
-        param(
-            [string]$aipackages
-        )
-$aipackagesarray = $aipackages -split ','
-
-$provisioned = get-appxprovisionedpackage -online 
-$appxpackage = get-appxpackage -allusers
-$store = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Appx\AppxAllUserStore'
-$users = @('S-1-5-18'); if (test-path $store) { $users += $((Get-ChildItem $store -ea 0 | Where-Object { $_ -like '*S-1-5-21*' }).PSChildName) }
-
-#use eol trick to uninstall some locked packages
-foreach ($choice in $aipackagesarray) {
-    foreach ($appx in $($provisioned | Where-Object { $_.PackageName -like "*$choice*" })) {
-
-        $PackageName = $appx.PackageName 
-        $PackageFamilyName = ($appxpackage | Where-Object { $_.Name -eq $appx.DisplayName }).PackageFamilyName
-        New-Item "$store\Deprovisioned\$PackageFamilyName" -force
-     
-        Set-NonRemovableAppsPolicy -Online -PackageFamilyName $PackageFamilyName -NonRemovable 0
-        remove-appxprovisionedpackage -packagename $PackageName -online -allusers
-    }
-    foreach ($appx in $($appxpackage | Where-Object { $_.PackageFullName -like "*$choice*" })) {
-
-        $PackageFullName = $appx.PackageFullName
-        $PackageFamilyName = $appx.PackageFamilyName
-        New-Item "$store\Deprovisioned\$PackageFamilyName" -force
-        Set-NonRemovableAppsPolicy -Online -PackageFamilyName $PackageFamilyName -NonRemovable 0
-       
-        #remove inbox apps
-        $inboxApp = "$store\InboxApplications\$PackageFullName"
-        Remove-Item -Path $inboxApp -Force
-
-        #get all installed user sids for package due to not all showing up in reg
-        foreach ($user in $appx.PackageUserInformation) { 
-            $sid = $user.UserSecurityID.SID
-            New-Item "$store\EndOfLife\$sid\$PackageFullName" -force -verbose
-            remove-appxpackage -package $PackageFullName -User $sid 
-        } 
-        remove-appxpackage -package $PackageFullName -allusers
-
-        foreach ($sid in $users) { 
-            New-Item "$store\EndOfLife\$sid\$PackageFullName" -force
-        }  
-    }
-}
-'@
-    $packageRemovalPath = "$($tempDir)aiPackageRemoval.ps1"
-    if (!(test-path $packageRemovalPath)) {
-        New-Item $packageRemovalPath -Force | Out-Null
-    }
-
-    Set-Content -Path $packageRemovalPath -Value $code -Force 
-    #allow removal script to run
-    try {
-        Set-ExecutionPolicy Unrestricted -Force -ErrorAction Stop
-    }
-    catch {
-        #user has set powershell execution policy via group policy or via settings, to change it we need to update the registry 
-        $policyPaths = @(
-            'HKLM:\SOFTWARE\Policies\Microsoft\Windows\PowerShell',
-            'HKCU:\Software\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell',
-            'HKLM:\Software\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell',
-            'HKLM:\SOFTWARE\Wow6432Node\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell',
-            'HKCU:\SOFTWARE\Policies\Microsoft\Windows\PowerShell'
-        )
-            
-        foreach ($path in $policyPaths) {
-            $val = try { Get-ItemPropertyValue $path -Name 'ExecutionPolicy' -ErrorAction SilentlyContinue }catch {}
-
-            if ($val) { 
-                $Global:ogExecutionPolicyPath = $path
-                $Global:ogExecutionPolicy = $val
-                #need to apply enabledscripts 1 for policies
-                if ($path -like '*Policies\Microsoft\Windows\PowerShell') {
-                    #change path for reg format
-                    Reg.exe add $($path -replace ':', '') /v 'EnableScripts' /t REG_DWORD /d '1' /f >$null
-                }
-                Reg.exe add $($path -replace ':', '') /v 'ExecutionPolicy' /t REG_SZ /d 'Unrestricted' /f >$null
-                break
-            }
-        }
-            
-           
-    }
-
+   
     $aipackages = @(
         # 'MicrosoftWindows.Client.Photon'
         'MicrosoftWindows.Client.AIX'
@@ -276,13 +152,22 @@ foreach ($choice in $aipackagesarray) {
         'WindowsWorkload.WinMLShared*'
         'WindowsWorkload.Data.SettingsModel*'
         'MicrosoftCorporationII.WinML.Qualcomm*'
+        'WindowsWorkload.EP.Intel.OpenVINO*'
+        'WindowsWorkload.OnnxRuntime*'
+        'WindowsWorkload.Data.ImageCreation*'
+        'WindowsWorkload.Data.ImageProcessing*'
+        'WindowsWorkload.Data.ImageTransform*'
+        'WindowsWorkload.Data.Vision*'
+        'WindowsWorkload.FaceAnalysis*'
+        'WindowsWorkload.ImageGenerator*'
+        'WindowsWorkload.ImageObjectExtractor*'
+        'WindowsWorkload.ImageObjectRemover*'
+        'WindowsWorkload.ImageScaler*'
+        'WindowsWorkload.ImageSegmentation*'
+        'WindowsWorkload.Parallax*'
     )
 
-    #prevent packages array from getting expanded too early
-    #pass comma seperated string and then convert back to array in new session
-    $joined = $aipackages -join ','
-    $command = "&`"$($tempDir)aiPackageRemoval.ps1`" -aipackages '$joined'"
-    Run-Trusted -command $command -psversion $psversion
+    Remove-Packages -packages $aipackages
 
     #check packages removal
     #exit loop after 10 tries
@@ -292,8 +177,7 @@ foreach ($choice in $aipackagesarray) {
         $packages = get-appxpackage -AllUsers | Where-Object { $packageName = $_.Name; $aipackages | Where-Object { $packageName -like $_ } }
         if ($packages) {
             $attempts++
-            #$command = "&`"$($tempDir)aiPackageRemoval.ps1`""
-            Run-Trusted -command $command
+            Remove-Packages -packages $aipackages
         }
     
     }while ($packages -and $attempts -lt 10)
@@ -301,14 +185,10 @@ foreach ($choice in $aipackagesarray) {
     Set-FeatureID -disable -FeatureId 58375086
     Set-FeatureID -disable -FeatureId 63366798
     Set-FeatureID -disable -FeatureId 58375066
+    Set-FeatureID -disable -FeatureId 61199980
+    Set-FeatureID -disable -FeatureId 40012896
 
 
     #add registry keys even tho im pretty sure they dont get changed 
     #add maybe some file cleanup
-
-
-    #set executionpolicy back to what it was
-    if ($Global:ogExecutionPolicy) {
-        Reg.exe add $($Global:ogExecutionPolicyPath -replace ':', '') /v 'ExecutionPolicy' /t REG_SZ /d $ogExecutionPolicy /f >$null
-    }
 }

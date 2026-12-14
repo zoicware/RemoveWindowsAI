@@ -3940,11 +3940,9 @@ function Update-Cleanup-Check {
 
         #use conhost --headless to prevent powershell window flash
         Write-Status -msg 'Creating Update Cleanup Scheduled Task...'
-        $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument "--headless powershell.exe -ep bypass -f `"$scriptPath`""
+        $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        $action = New-ScheduledTaskAction -Execute $psExe -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
         $trigger = New-ScheduledTaskTrigger -AtLogOn
-        #add 5 sec delay since this runs very early in the startup sequence 
-        #it seems the file system hasnt been loaded yet causing the script to not be found
-        $trigger.Delay = 'PT5S' # expects valid ISO 8601 time format
         $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18'
         $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries 
         #create update cleanup checker task
