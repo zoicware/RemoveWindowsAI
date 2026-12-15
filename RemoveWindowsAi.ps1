@@ -1202,48 +1202,6 @@ function Disable-Registry-Keys {
     Reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\ContextMenu\Preferences\extensions\Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe' /v 'Enabled' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     Reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\ContextMenu\DefaultState\extensions\Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe' /v 'Enabled' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
 
-    #sfc should revert this and im not sure a clean way to get the velo ids back since they would be removed from the file
-    #also most likely this wont change anything for the user
-    if (!$revert) {
-    
-        $settingsJSON = (Get-ChildItem -Path "$env:windir\SystemApps" -Recurse).FullName | Where-Object { $_ -like '*wsxpacks\Account\SettingsExtensions.json' }
-        if ($settingsJSON) {
-        
-            $jsonContent = Get-Content $settingsJSON | ConvertFrom-Json
-            $list = 'CopilotSubscriptionCard', 'CopilotSubscriptionCard_Enterprise'
-
-            if ($jsonContent.addedHomeCards) {
-                Write-Status -msg 'Removing Copilot Cards from Settings...'
-                #grab the velocity id and apply it to registry
-                #if this file gets repaired or replaced the feature management should prevent it from coming back
-                $veloIDs = $jsonContent.addedHomeCards | Where-Object { $list -contains $_.cardID } | ForEach-Object { $_.conditions.velocityKey } 
-                if ($veloIDs) {
-                    foreach ($veloID in $veloIDs) {
-                        Set-FeatureID -disable -FeatureId $veloID.id
-                    }
-                }
-
-                try {
-                    Get-LockingProcesses $settingsJSON | Stop-Process -Force -ErrorAction Stop
-
-                    #remove the cards from the json
-                    $jsonContent.addedHomeCards = $jsonContent.addedHomeCards | Where-Object { $list -notcontains $_.cardId }
-
-                    takeown /f $settingsJSON *>$null
-                    icacls $settingsJSON /grant *S-1-5-32-544:F /t *>$null
-
-                    $newContent = $jsonContent | ConvertTo-Json -Depth 100
-                    Set-Content -Path $settingsJSON -Value $newContent -Force
-                }
-                catch {
-                    Write-Status -msg 'SettingsExtensions.json is being locked by a system process, unable to remove copilot cards from file' -warningOutput
-                    Write-Status -msg 'Velocity IDs still applied!' -warningOutput
-                }
-
-                
-            }
-        }
-    }
 
     if (!$revert) {
         if (!([System.Management.Automation.PSTypeName]'TaskbarUnpinByAumid').Type) {
@@ -3801,6 +3759,49 @@ function Hide-AI-Components {
             Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer' /v 'SettingsPageVisibility' /t REG_SZ /d "hide:$aiSettingsPages" /f >$null
         }
        
+    }
+
+    #sfc should revert this and im not sure a clean way to get the velo ids back since they would be removed from the file
+    #also most likely this wont change anything for the user
+    if (!$revert) {
+    
+        $settingsJSON = (Get-ChildItem -Path "$env:windir\SystemApps" -Recurse).FullName | Where-Object { $_ -like '*wsxpacks\Account\SettingsExtensions.json' }
+        if ($settingsJSON) {
+        
+            $jsonContent = Get-Content $settingsJSON | ConvertFrom-Json
+            $list = 'CopilotSubscriptionCard', 'CopilotSubscriptionCard_Enterprise'
+
+            if ($jsonContent.addedHomeCards) {
+                Write-Status -msg 'Removing Copilot Cards from Settings...'
+                #grab the velocity id and apply it to registry
+                #if this file gets repaired or replaced the feature management should prevent it from coming back
+                $veloIDs = $jsonContent.addedHomeCards | Where-Object { $list -contains $_.cardID } | ForEach-Object { $_.conditions.velocityKey } 
+                if ($veloIDs) {
+                    foreach ($veloID in $veloIDs) {
+                        Set-FeatureID -disable -FeatureId $veloID.id
+                    }
+                }
+
+                try {
+                    Get-LockingProcesses $settingsJSON | Stop-Process -Force -ErrorAction Stop
+
+                    #remove the cards from the json
+                    $jsonContent.addedHomeCards = $jsonContent.addedHomeCards | Where-Object { $list -notcontains $_.cardId }
+
+                    takeown /f $settingsJSON *>$null
+                    icacls $settingsJSON /grant *S-1-5-32-544:F /t *>$null
+
+                    $newContent = $jsonContent | ConvertTo-Json -Depth 100
+                    Set-Content -Path $settingsJSON -Value $newContent -Force
+                }
+                catch {
+                    Write-Status -msg 'SettingsExtensions.json is being locked by a system process, unable to remove copilot cards from file' -warningOutput
+                    Write-Status -msg 'Velocity IDs still applied!' -warningOutput
+                }
+
+                
+            }
+        }
     }
 }
 
