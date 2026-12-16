@@ -864,6 +864,192 @@ function Set-FeatureID {
     Reg.exe add "HKLM\SYSTEM\ControlSet001\Control\FeatureManagement\Overrides\8\$regID" /v 'EnabledState' /t REG_DWORD /d "$value" /f 
 }
 
+#functions to modify json files since powershells json functions can not preserve the original formatting 
+function Get-NextNonWhitespaceIndex {
+    param(
+        [string]$json,
+        [int]$startIndex
+    )
+
+    $index = $startIndex
+    while ($index -lt $json.Length -and [char]::IsWhiteSpace($json[$index])) {
+        $index++
+    }
+
+    return $index
+}
+
+function Remove-JsonArrayElements {
+    param(
+        [string]$json,
+        [string]$arrayName,
+        [scriptblock]$shouldRemove
+    )
+
+    $arrayStart = -1
+    $depth = 0
+    $inString = $false
+    $escaped = $false
+    $stringStart = 0
+
+    #we only want a top-level string followed by a colon which keeps a value or nested property with the same name from matching
+    for ($i = 0; $i -lt $json.Length; $i++) {
+        $char = $json[$i]
+
+        if ($inString) {
+            if ($escaped) {
+                $escaped = $false
+            }
+            elseif ($char -ceq '\') {
+                $escaped = $true
+            }
+            elseif ($char -ceq '"') {
+                $inString = $false
+
+                if ($depth -eq 1 -and $json.Substring($stringStart + 1, $i - $stringStart - 1) -ceq $arrayName) {
+                    $colonIndex = Get-NextNonWhitespaceIndex -json $json -startIndex ($i + 1)
+
+                    if ($colonIndex -lt $json.Length -and $json[$colonIndex] -ceq ':') {
+                        $bracketIndex = Get-NextNonWhitespaceIndex -json $json -startIndex ($colonIndex + 1)
+
+                        if ($bracketIndex -lt $json.Length -and $json[$bracketIndex] -ceq '[') {
+                            $arrayStart = $bracketIndex
+                            break
+                        }
+                    }
+                }
+            }
+
+            continue
+        }
+
+        if ($char -ceq '"') {
+            $inString = $true
+            $stringStart = $i
+        }
+        elseif ($char -ceq '{' -or $char -ceq '[') {
+            $depth++
+        }
+        elseif ($char -ceq '}' -or $char -ceq ']') {
+            $depth--
+        }
+    }
+
+    if ($arrayStart -eq -1) {
+        return [PSCustomObject]@{
+            json            = $json
+            removedElements = @()
+        }
+    }
+
+    #record the span of every object directly inside the array so the original separators between elements can be reused when rebuilding it
+    $spans = [System.Collections.Generic.List[object]]::new()
+    $arrayEnd = -1
+    $elementStart = 0
+    $depth = 0
+    $inString = $false
+    $escaped = $false
+
+    for ($i = $arrayStart; $i -lt $json.Length; $i++) {
+        $char = $json[$i]
+
+        if ($inString) {
+            if ($escaped) {
+                $escaped = $false
+            }
+            elseif ($char -ceq '\') {
+                $escaped = $true
+            }
+            elseif ($char -ceq '"') {
+                $inString = $false
+            }
+
+            continue
+        }
+
+        if ($char -ceq '"') {
+            $inString = $true
+        }
+        elseif ($char -ceq '{' -or $char -ceq '[') {
+            $depth++
+
+            if ($depth -eq 2 -and $char -ceq '{') {
+                $elementStart = $i
+            }
+        }
+        elseif ($char -ceq '}' -or $char -ceq ']') {
+            if ($depth -eq 2 -and $char -ceq '}') {
+                $spans.Add([PSCustomObject]@{
+                        start = $elementStart
+                        end   = $i
+                    })
+            }
+
+            $depth--
+
+            if ($depth -eq 0) {
+                $arrayEnd = $i
+                break
+            }
+        }
+    }
+
+    if ($spans.Count -eq 0) {
+        return [PSCustomObject]@{
+            json            = $json
+            removedElements = @()
+        }
+    }
+
+    $removedElements = [System.Collections.Generic.List[object]]::new()
+    $keptCount = 0
+    $arrayBuilder = [System.Text.StringBuilder]::new()
+
+    #the first kept element inherits the whitespace that preceded the first original element then every later one inherits the separator that preceded it
+    for ($j = 0; $j -lt $spans.Count; $j++) {
+        $span = $spans[$j]
+        $elementText = $json.Substring($span.start, $span.end - $span.start + 1)
+        $element = ConvertFrom-Json -InputObject $elementText
+
+        if (& $shouldRemove $element) {
+            $removedElements.Add($element)
+            continue
+        }
+
+        if ($keptCount -eq 0) {
+            $arrayBuilder.Append($json.Substring($arrayStart + 1, $spans[0].start - $arrayStart - 1)) *>$null
+        }
+        else {
+            $previousEnd = $spans[$j - 1].end
+            $arrayBuilder.Append($json.Substring($previousEnd + 1, $span.start - $previousEnd - 1)) *>$null
+        }
+
+        $arrayBuilder.Append($elementText) *>$null
+        $keptCount++
+    }
+
+    if ($removedElements.Count -eq 0) {
+        return [PSCustomObject]@{
+            json            = $json
+            removedElements = @()
+        }
+    }
+
+    if ($keptCount -eq 0) {
+        $newArray = '[]'
+    }
+    else {
+        $lastEnd = $spans[$spans.Count - 1].end
+        $trailing = $json.Substring($lastEnd + 1, $arrayEnd - $lastEnd - 1)
+        $newArray = '[' + $arrayBuilder.ToString() + $trailing + ']'
+    }
+
+    return [PSCustomObject]@{
+        json            = $json.Substring(0, $arrayStart) + $newArray + $json.Substring($arrayEnd + 1)
+        removedElements = $removedElements
+    }
+}
+
 
 function Disable-Registry-Keys {
     #maybe add params for particular parts
@@ -3767,39 +3953,53 @@ function Hide-AI-Components {
     
         $settingsJSON = (Get-ChildItem -Path "$env:windir\SystemApps" -Recurse).FullName | Where-Object { $_ -like '*wsxpacks\Account\SettingsExtensions.json' }
         if ($settingsJSON) {
-        
-            $jsonContent = Get-Content $settingsJSON | ConvertFrom-Json
-            $list = 'CopilotSubscriptionCard', 'CopilotSubscriptionCard_Enterprise'
-
-            if ($jsonContent.addedHomeCards) {
-                Write-Status -msg 'Removing Copilot Cards from Settings...'
-                #grab the velocity id and apply it to registry
-                #if this file gets repaired or replaced the feature management should prevent it from coming back
-                $veloIDs = $jsonContent.addedHomeCards | Where-Object { $list -contains $_.cardID } | ForEach-Object { $_.conditions.velocityKey } 
-                if ($veloIDs) {
-                    foreach ($veloID in $veloIDs) {
-                        Set-FeatureID -disable -FeatureId $veloID.id
-                    }
+   
+            $jsonContent = Get-Content $settingsJSON -Raw
+            $cardIds = @(
+                'CopilotSubscriptionCard'
+                'CopilotSubscriptionCard_Enterprise'
+            )
+            #remove the copilot cards from the raw json string while preserving the orignial formatting 
+            $result = Remove-JsonArrayElements -json $jsonContent -arrayName 'addedHomeCards' -shouldRemove {
+                param($card)
+                $cardIds -contains $card.cardId
+            }
+            #set feature management for the cards incase file gets repaired
+            foreach ($element in $result.removedElements) {
+                $veloID = $element.conditions.velocityKey
+                if ($veloID) {
+                    Set-FeatureID -disable -FeatureId $veloID.id
                 }
+            }
 
+            if ($result.removedElements.Count -gt 0) {
+                Write-Status -msg 'Hiding Copilot Subscription Cards in Settings...'
                 try {
-                    Get-LockingProcesses $settingsJSON | Stop-Process -Force -ErrorAction Stop
+                    #sometimes this file is locked by system and cant be modified 
+                    $procs = Get-LockingProcesses $settingsJSON 
+                    if ($procs) {
+                        $procs | Stop-Process -Force -ErrorAction Stop
+                    }
 
-                    #remove the cards from the json
-                    $jsonContent.addedHomeCards = $jsonContent.addedHomeCards | Where-Object { $list -notcontains $_.cardId }
+                    $aclObj = Get-Acl $settingsJSON
+                    takeown.exe /f $settingsJSON *>$null
+                    icacls.exe $settingsJSON /grant *S-1-5-32-544:F /t *>$null
 
-                    takeown /f $settingsJSON *>$null
-                    icacls $settingsJSON /grant *S-1-5-32-544:F /t *>$null
+                    #using writealltext since set-content will convert the glyphs to question marks to preserve utf8 but then the json would be invalid 
+                    [System.IO.File]::WriteAllText($settingsJSON, $result.json, [System.Text.UTF8Encoding]::new($false))
 
-                    $newContent = $jsonContent | ConvertTo-Json -Depth 100
-                    Set-Content -Path $settingsJSON -Value $newContent -Force
+                    #enable the SeRestorePrivilege token for this process to allow set-acl to return the file owner to TrustedInstaller
+                    #reflection method from @haslate - RapidOS
+                    $setPrivilege = [System.Diagnostics.Process].GetMember('SetPrivilege', 42)[0]
+                    $setPrivilege.Invoke($null, @('SeRestorePrivilege', 2)) 
+                    Set-Acl -Path $settingsJSON -AclObject $aclObj -ErrorAction SilentlyContinue
+
                 }
                 catch {
                     Write-Status -msg 'SettingsExtensions.json is being locked by a system process, unable to remove copilot cards from file' -warningOutput
                     Write-Status -msg 'Velocity IDs still applied!' -warningOutput
                 }
-
-                
+                       
             }
         }
     }
