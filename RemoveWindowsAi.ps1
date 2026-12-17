@@ -870,12 +870,10 @@ function Get-NextNonWhitespaceIndex {
         [string]$json,
         [int]$startIndex
     )
-
     $index = $startIndex
     while ($index -lt $json.Length -and [char]::IsWhiteSpace($json[$index])) {
         $index++
     }
-
     return $index
 }
 
@@ -886,120 +884,18 @@ function Remove-JsonArrayElements {
         [scriptblock]$shouldRemove
     )
 
-    $arrayStart = -1
-    $depth = 0
-    $inString = $false
-    $escaped = $false
-    $stringStart = 0
+    $arrayInfo = Get-JsonArraySpans -json $json -arrayName $arrayName
 
-    #we only want a top-level string followed by a colon which keeps a value or nested property with the same name from matching
-    for ($i = 0; $i -lt $json.Length; $i++) {
-        $char = $json[$i]
-
-        if ($inString) {
-            if ($escaped) {
-                $escaped = $false
-            }
-            elseif ($char -ceq '\') {
-                $escaped = $true
-            }
-            elseif ($char -ceq '"') {
-                $inString = $false
-
-                if ($depth -eq 1 -and $json.Substring($stringStart + 1, $i - $stringStart - 1) -ceq $arrayName) {
-                    $colonIndex = Get-NextNonWhitespaceIndex -json $json -startIndex ($i + 1)
-
-                    if ($colonIndex -lt $json.Length -and $json[$colonIndex] -ceq ':') {
-                        $bracketIndex = Get-NextNonWhitespaceIndex -json $json -startIndex ($colonIndex + 1)
-
-                        if ($bracketIndex -lt $json.Length -and $json[$bracketIndex] -ceq '[') {
-                            $arrayStart = $bracketIndex
-                            break
-                        }
-                    }
-                }
-            }
-
-            continue
-        }
-
-        if ($char -ceq '"') {
-            $inString = $true
-            $stringStart = $i
-        }
-        elseif ($char -ceq '{' -or $char -ceq '[') {
-            $depth++
-        }
-        elseif ($char -ceq '}' -or $char -ceq ']') {
-            $depth--
-        }
-    }
-
-    if ($arrayStart -eq -1) {
+    if ($null -eq $arrayInfo -or $arrayInfo.spans.Count -eq 0) {
         return [PSCustomObject]@{
             json            = $json
             removedElements = @()
         }
     }
 
-    #record the span of every object directly inside the array so the original separators between elements can be reused when rebuilding it
-    $spans = [System.Collections.Generic.List[object]]::new()
-    $arrayEnd = -1
-    $elementStart = 0
-    $depth = 0
-    $inString = $false
-    $escaped = $false
-
-    for ($i = $arrayStart; $i -lt $json.Length; $i++) {
-        $char = $json[$i]
-
-        if ($inString) {
-            if ($escaped) {
-                $escaped = $false
-            }
-            elseif ($char -ceq '\') {
-                $escaped = $true
-            }
-            elseif ($char -ceq '"') {
-                $inString = $false
-            }
-
-            continue
-        }
-
-        if ($char -ceq '"') {
-            $inString = $true
-        }
-        elseif ($char -ceq '{' -or $char -ceq '[') {
-            $depth++
-
-            if ($depth -eq 2 -and $char -ceq '{') {
-                $elementStart = $i
-            }
-        }
-        elseif ($char -ceq '}' -or $char -ceq ']') {
-            if ($depth -eq 2 -and $char -ceq '}') {
-                $spans.Add([PSCustomObject]@{
-                        start = $elementStart
-                        end   = $i
-                    })
-            }
-
-            $depth--
-
-            if ($depth -eq 0) {
-                $arrayEnd = $i
-                break
-            }
-        }
-    }
-
-    if ($spans.Count -eq 0) {
-        return [PSCustomObject]@{
-            json            = $json
-            removedElements = @()
-        }
-    }
+    $arrayStart = $arrayInfo.arrayStart
+    $arrayEnd = $arrayInfo.arrayEnd
+    $spans = $arrayInfo.spans
 
     $removedElements = [System.Collections.Generic.List[object]]::new()
     $keptCount = 0
@@ -1050,6 +946,269 @@ function Remove-JsonArrayElements {
     }
 }
 
+function Get-JsonStringEndIndex {
+    param(
+        [string]$json,
+        [int]$startIndex
+    )
+
+    #startIndex is the opening quote... escaped quotes are skipped so \" doesn't end the string early
+    $escaped = $false
+
+    for ($i = $startIndex + 1; $i -lt $json.Length; $i++) {
+        $char = $json[$i]
+
+        if ($escaped) {
+            $escaped = $false
+        }
+        elseif ($char -ceq '\') {
+            $escaped = $true
+        }
+        elseif ($char -ceq '"') {
+            return $i
+        }
+    }
+
+    return -1
+}
+
+function Get-JsonArraySpans {
+    param(
+        [string]$json,
+        [string]$arrayName
+    )
+
+    $arrayStart = -1
+    $depth = 0
+
+    #only a top-level key followed by a colon counts, so a value or nested property with the same name can't match
+    for ($i = 0; $i -lt $json.Length; $i++) {
+        $char = $json[$i]
+
+        if ($char -ceq '"') {
+            $stringEnd = Get-JsonStringEndIndex -json $json -startIndex $i
+
+            if ($stringEnd -eq -1) {
+                return $null
+            }
+
+            if ($depth -eq 1 -and $json.Substring($i + 1, $stringEnd - $i - 1) -ceq $arrayName) {
+                $colonIndex = Get-NextNonWhitespaceIndex -json $json -startIndex ($stringEnd + 1)
+
+                if ($colonIndex -lt $json.Length -and $json[$colonIndex] -ceq ':') {
+                    $bracketIndex = Get-NextNonWhitespaceIndex -json $json -startIndex ($colonIndex + 1)
+
+                    if ($bracketIndex -lt $json.Length -and $json[$bracketIndex] -ceq '[') {
+                        $arrayStart = $bracketIndex
+                        break
+                    }
+                }
+            }
+
+            $i = $stringEnd
+        }
+        elseif ($char -ceq '{' -or $char -ceq '[') {
+            $depth++
+        }
+        elseif ($char -ceq '}' -or $char -ceq ']') {
+            $depth--
+        }
+    }
+
+    if ($arrayStart -eq -1) {
+        return $null
+    }
+
+    $spans = [System.Collections.Generic.List[object]]::new()
+    $arrayEnd = -1
+    $elementStart = 0
+    $depth = 0
+
+    for ($i = $arrayStart; $i -lt $json.Length; $i++) {
+        $char = $json[$i]
+
+        if ($char -ceq '"') {
+            $stringEnd = Get-JsonStringEndIndex -json $json -startIndex $i
+
+            if ($stringEnd -eq -1) {
+                return $null
+            }
+
+            $i = $stringEnd
+        }
+        elseif ($char -ceq '{' -or $char -ceq '[') {
+            $depth++
+
+            if ($depth -eq 2 -and $char -ceq '{') {
+                $elementStart = $i
+            }
+        }
+        elseif ($char -ceq '}' -or $char -ceq ']') {
+            if ($depth -eq 2 -and $char -ceq '}') {
+                $spans.Add([PSCustomObject]@{
+                        start = $elementStart
+                        end   = $i
+                    })
+            }
+
+            $depth--
+
+            if ($depth -eq 0) {
+                $arrayEnd = $i
+                break
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        arrayStart = $arrayStart
+        arrayEnd   = $arrayEnd
+        spans      = $spans
+    }
+}
+
+function Get-JsonValueSpan {
+    param(
+        [string]$json,
+        [int]$objectStart,
+        [string]$propertyName
+    )
+
+    $depth = 0
+
+    for ($i = $objectStart; $i -lt $json.Length; $i++) {
+        $char = $json[$i]
+
+        if ($char -ceq '"') {
+            $stringEnd = Get-JsonStringEndIndex -json $json -startIndex $i
+
+            if ($stringEnd -eq -1) {
+                return $null
+            }
+
+            if ($depth -eq 1 -and $json.Substring($i + 1, $stringEnd - $i - 1) -ceq $propertyName) {
+                $colonIndex = Get-NextNonWhitespaceIndex -json $json -startIndex ($stringEnd + 1)
+
+                if ($colonIndex -lt $json.Length -and $json[$colonIndex] -ceq ':') {
+                    $valueStart = Get-NextNonWhitespaceIndex -json $json -startIndex ($colonIndex + 1)
+
+                    if ($valueStart -ge $json.Length -or $json[$valueStart] -ceq '{' -or $json[$valueStart] -ceq '[') {
+                        return $null
+                    }
+
+                    if ($json[$valueStart] -ceq '"') {
+                        return [PSCustomObject]@{
+                            start = $valueStart
+                            end   = Get-JsonStringEndIndex -json $json -startIndex $valueStart
+                        }
+                    }
+
+                    #bare literals (true, false, null, numbers) run until the next delimiter or whitespace
+                    $valueEnd = $valueStart
+
+                    while ($valueEnd + 1 -lt $json.Length) {
+                        $nextChar = $json[$valueEnd + 1]
+
+                        if ($nextChar -ceq ',' -or $nextChar -ceq '}' -or $nextChar -ceq ']' -or [char]::IsWhiteSpace($nextChar)) {
+                            break
+                        }
+
+                        $valueEnd++
+                    }
+
+                    return [PSCustomObject]@{
+                        start = $valueStart
+                        end   = $valueEnd
+                    }
+                }
+            }
+
+            $i = $stringEnd
+        }
+        elseif ($char -ceq '{' -or $char -ceq '[') {
+            $depth++
+        }
+        elseif ($char -ceq '}' -or $char -ceq ']') {
+            $depth--
+
+            if ($depth -eq 0) {
+                return $null
+            }
+        }
+    }
+
+    return $null
+}
+
+function Set-JsonArrayElementProperty {
+    param(
+        [string]$json,
+        [string]$arrayName,
+        [string]$propertyName,
+        [scriptblock]$getNewValue
+    )
+
+    $arrayInfo = Get-JsonArraySpans -json $json -arrayName $arrayName
+
+    if ($null -eq $arrayInfo) {
+        return [PSCustomObject]@{
+            json            = $json
+            matchedElements = @()
+        }
+    }
+
+    $matchedElements = [System.Collections.Generic.List[object]]::new()
+    $replacements = [System.Collections.Generic.List[object]]::new()
+
+    #get each element span and replace only the property value text if its a matching element
+    foreach ($span in $arrayInfo.spans) {
+        $elementText = $json.Substring($span.start, $span.end - $span.start + 1)
+        $element = ConvertFrom-Json -InputObject $elementText
+        $newValue = & $getNewValue $element
+
+        if ($null -eq $newValue) {
+            continue
+        }
+
+        $valueSpan = Get-JsonValueSpan -json $json -objectStart $span.start -propertyName $propertyName
+
+        if ($null -eq $valueSpan) {
+            continue
+        }
+
+        if ($newValue -is [bool]) {
+            if ($newValue) {
+                $replacementText = 'true'
+            }
+            else {
+                $replacementText = 'false'
+            }
+        }
+        else {
+            $replacementText = '"' + $newValue + '"'
+        }
+
+        $replacements.Add([PSCustomObject]@{
+                start = $valueSpan.start
+                end   = $valueSpan.end
+                text  = $replacementText
+            })
+
+        $matchedElements.Add($element)
+    }
+
+    $stringBuilder = [System.Text.StringBuilder]::new($json)
+    for ($j = $replacements.Count - 1; $j -ge 0; $j--) {
+        $replacement = $replacements[$j]
+        $stringBuilder.Remove($replacement.start, $replacement.end - $replacement.start + 1) *>$null
+        $stringBuilder.Insert($replacement.start, $replacement.text) *>$null
+    }
+
+    return [PSCustomObject]@{
+        json            = $stringBuilder.ToString()
+        matchedElements = $matchedElements
+    }
+}
 
 function Disable-Registry-Keys {
     #maybe add params for particular parts
@@ -2315,53 +2474,72 @@ function Disable-Copilot-Policies {
         Write-Host "$(@('Disabling','Enabling')[$revert]) CoPilot Policies in " -NoNewline -ForegroundColor Cyan
         Write-Host "[$JSONPath]" -ForegroundColor Yellow
 
-        #takeownership
-        takeown /f $JSONPath *>$null
-        icacls $JSONPath /grant *S-1-5-32-544:F /t *>$null
+        $aclObj = Get-Acl $JSONPath
+        takeown.exe /f $JSONPath *>$null
+        icacls.exe $JSONPath /grant *S-1-5-32-544:F /t *>$null
 
-        #edit the content
-        $jsonContent = Get-Content $JSONPath | ConvertFrom-Json
-        try {
-            $copilotPolicies = $jsonContent.policies | Where-Object { $_.'$comment' -like '*CoPilot*' }
-            foreach ($policies in $copilotPolicies) {
-                $policies.defaultState = @('disabled', 'enabled')[$revert]
+        $rawJson = Get-Content $JSONPath -Raw
+        $result = Set-JsonArrayElementProperty -json $rawJson -arrayName 'policies' -propertyName 'defaultState' -getNewValue {
+            param($policy)
+
+            $comment = $policy.'$comment'
+            #set the default state to disabled/enabled depending on how the policy is worded 
+            if ($comment -like '*CoPilot*') {
+                return @('disabled', 'enabled')[$revert]
             }
-            $recallPolicies = $jsonContent.policies | Where-Object { $_.'$comment' -like '*A9*' -or $_.'$comment' -like '*Manage Recall*' -or $_.'$comment' -like '*Settings Agent*' }
-            foreach ($recallPolicy in $recallPolicies) {
-                if ($recallPolicy.'$comment' -like '*A9*') {
-                    $recallPolicy.defaultState = @('enabled', 'disabled')[$revert]
-                }
-                elseif ($recallPolicy.'$comment' -like '*Manage Recall*') {
-                    $recallPolicy.defaultState = @('disabled', 'enabled')[$revert]
-                }
-                elseif ($recallPolicy.'$comment' -like '*Settings Agent*') {
-                    $recallPolicy.defaultState = @('enabled', 'disabled')[$revert]
-                }
+            elseif ($comment -like '*A9*') {
+                return @('enabled', 'disabled')[$revert]
             }
-            $newJSONContent = $jsonContent | ConvertTo-Json -Depth 100
-            Set-Content $JSONPath -Value $newJSONContent -Force
-            $total = ($copilotPolicies.count) + ($recallPolicies.count)
-            Write-Status -msg "$total CoPilot Policies $(@('Disabled','Enabled')[$revert])"
-        }
-        catch {
-            Write-Status -msg 'CoPilot Not Found in IntegratedServicesRegionPolicySet' -errorOutput 
+            elseif ($comment -like '*Manage Recall*') {
+                return @('disabled', 'enabled')[$revert]
+            }
+            elseif ($comment -like '*Settings Agent*') {
+                return @('enabled', 'disabled')[$revert]
+            }
         }
 
+        if ($result.matchedElements.Count -gt 0) {
+            [System.IO.File]::WriteAllText($JSONPath, $result.json, [System.Text.UTF8Encoding]::new($false))
+            Write-Status -msg "$($result.matchedElements.Count) CoPilot Policies $(@('Disabled','Enabled')[$revert])..." 
+        }
+        else {
+            Write-Status -msg 'CoPilot Not Found in IntegratedServicesRegionPolicySet' -errorOutput
+        }
+
+        $setPrivilege = [System.Diagnostics.Process].GetMember('SetPrivilege', 42)[0]
+        $setPrivilege.Invoke($null, @('SeRestorePrivilege', 2)) 
+        Set-Acl -Path $JSONPath -AclObject $aclObj -ErrorAction SilentlyContinue
     
     }
 
-    #additional json path for visual assist 
+    #additional json path for visual assist / "describe image" for copilot+ pcs
     $visualAssistPath = "$env:windir\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\VisualAssist\VisualAssistActions.json"
-    if (Test-Path $visualAssistPath) {
+    if (Test-Path -Path $visualAssistPath) {
         Write-Status -msg "$(@('Disabling','Enabling')[$revert]) Generative AI in Visual Assist..."
 
-        takeown /f $visualAssistPath *>$null
-        icacls $visualAssistPath /grant *S-1-5-32-544:F /t *>$null
+        $aclObj = Get-Acl $visualAssistPath
+        takeown.exe /f $visualAssistPath *>$null
+        icacls.exe $visualAssistPath /grant *S-1-5-32-544:F /t *>$null
 
-        $jsoncontent = Get-Content $visualAssistPath | ConvertFrom-Json
-        $jsonContent.actions | Add-Member -MemberType NoteProperty -Name usesGenerativeAI -Value @($false, $true)[$revert] -force
-        $newJSONContent = $jsonContent | ConvertTo-Json -Depth 100
-        Set-Content $visualAssistPath -Value $newJSONContent -Force
+        $rawJson = Get-Content $visualAssistPath -Raw
+
+        #disable both generative ai and isavaliable props... im not able to test this since its a copilot+ feature
+        $generativeAiResult = Set-JsonArrayElementProperty -json $rawJson -arrayName 'actions' -propertyName 'usesGenerativeAI' -getNewValue {
+            param($action)
+            return @($false, $true)[$revert]
+        }
+        $availableResult = Set-JsonArrayElementProperty -json $generativeAiResult.json -arrayName 'actions' -propertyName 'isAvailable' -getNewValue {
+            param($action)
+            return @($false, $true)[$revert]
+        }
+        #check if any changes were made 
+        if ($availableResult.json -cne $rawJson) {
+            [System.IO.File]::WriteAllText($visualAssistPath, $availableResult.json, [System.Text.UTF8Encoding]::new($false))
+        }
+
+        $setPrivilege = [System.Diagnostics.Process].GetMember('SetPrivilege', 42)[0]
+        $setPrivilege.Invoke($null, @('SeRestorePrivilege', 2)) 
+        Set-Acl -Path $visualAssistPath -AclObject $aclObj -ErrorAction SilentlyContinue
     }
     
 }
