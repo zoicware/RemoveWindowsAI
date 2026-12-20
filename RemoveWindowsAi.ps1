@@ -1327,6 +1327,25 @@ function Disable-Registry-Keys {
     Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\Edge' /v 'RemixAvailability' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\Edge' /v 'CopilotOnSensitiveContentEnabled' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\Edge' /v 'BlueprintGWAAvailability' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
+
+    #prevent update and install of edge copilot app (this is uninstalled under the appx packages option)
+    #copilot app guid is prob always the same but just incase we can grab it from registry if exists
+    try {
+        $modifyString = Get-ItemPropertyValue 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Copilot' -Name 'ModifyPath' -ErrorAction Stop
+        if ($modifyString -match 'appguid=\{([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\}') {
+            $copilotGuid = "{$($matches[1])}"
+        }
+        else {
+            #go to catch
+            throw
+        }
+    }
+    catch {
+        $copilotGuid = '{C50565E9-CCCF-44B4-BA15-5AC5C6569197}'
+    }
+    Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\EdgeUpdate' /v "Install$copilotGuid" /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
+    Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\EdgeUpdate' /v "Update$copilotGuid" /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
+
     #disable edge copilot mode 
     # "enabled_labs_experiments":["edge-copilot-mode@2"]
     # view flags at edge://flags
