@@ -3464,7 +3464,7 @@ foreach ($choice in $aipackagesarray) {
             Write-Status -msg 'Removing Copilot Edge Integration App...'
             $uninstallString = Get-ItemPropertyValue $uninstallRegPath -Name 'UninstallString'
             if ($uninstallString) {
-                Start-Process cmd.exe -args "/c $uninstallString" -WindowStyle Hidden -Wait
+                Start-Process cmd.exe -args "/c $uninstallString --force-uninstall" -WindowStyle Hidden -Wait
             }
             else {
                 Write-Status -msg 'Unable to Find Copilot Uninstall String!' -errorOutput
