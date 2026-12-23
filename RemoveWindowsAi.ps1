@@ -1331,9 +1331,9 @@ function Disable-Registry-Keys {
     #prevent update and install of edge copilot app (this is uninstalled under the appx packages option)
     #copilot app guid is prob always the same but just incase we can grab it from registry if exists
     try {
-        $modifyString = Get-ItemPropertyValue 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Copilot' -Name 'ModifyPath' -ErrorAction Stop
-        if ($modifyString -match 'appguid=\{([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\}') {
-            $copilotGuid = "{$($matches[1])}"
+        $copilotClient = Get-ChildItem 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients' -ErrorAction Stop | Where-Object { $_.GetValue('name') -eq 'copilot' }
+        if ($copilotClient) {
+            $copilotGuid = $copilotClient.PSChildName
         }
         else {
             #go to catch
