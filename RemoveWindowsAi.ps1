@@ -1234,17 +1234,17 @@ function Disable-Registry-Keys {
         }
     }
 
+    #all ai policies that will be in gpedit by default... edge and office policies arent added to the pol file since the user may not have the admx template 
     $aiPolicies = @()
     $valueNamesHKLM = @(
         'DisableAIDataAnalysis'
         'AllowRecallEnablement'
         'DisableClickToDo'
-        'TurnOffSavingSnapshots'
+        'AllowRecallExport'
         'DisableSettingsAgent'
         'DisableAgentConnectors'
         'DisableAgentWorkspaces'
         'DisableRemoteAgentConnectors'
-        #'DisableCopilotPinScreen' only for insiders right now https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-experience#disablecopilotpinscreen
     )
     foreach ($name in $valueNamesHKLM) {
         $obj = [PSCustomObject]@{
@@ -1252,6 +1252,7 @@ function Disable-Registry-Keys {
             Hive  = 'HKLM'
             Key   = 'SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
             Value = if ($name -eq 'AllowRecallEnablement') { @('0', '1')[$revert] }else { @('1', '0')[$revert] } #value needs to be 0 for AllowRecallEnablement but 1 for the rest
+            Type  = 'DWORD'
         }
         $aiPolicies += $obj
     }
@@ -1266,6 +1267,7 @@ function Disable-Registry-Keys {
             Hive  = 'HKCU'
             Key   = 'SOFTWARE\Policies\Microsoft\Windows\WindowsAI'
             Value = @('1', '0')[$revert]
+            Type  = 'DWORD'
         }
         $aiPolicies += $obj
     }
@@ -1275,13 +1277,83 @@ function Disable-Registry-Keys {
         Hive  = 'HKCU'
         Key   = 'SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot'
         Value = @('1', '0')[$revert]
+        Type  = 'DWORD'
     }
     $aiPolicies += $obj
-  
+    #remove copilot from search
+    #NOTE: used to disable a copilot button in start menu's search but now isnt needed as far as im aware... leaving for older builds and doesnt cause any negatives
+    $obj = [PSCustomObject]@{
+        Name  = 'DisableSearchBoxSuggestions'
+        Hive  = 'HKCU'
+        Key   = 'SOFTWARE\Policies\Microsoft\Windows\Explorer'
+        Value = @('1', '0')[$revert]
+        Type  = 'DWORD'
+    }
+    $aiPolicies += $obj
+
+    $obj = [PSCustomObject]@{
+        Name  = 'LetAppsAccessSystemAIModels'
+        Hive  = 'HKLM'
+        Key   = 'SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
+        Value = @('2', '0')[$revert]
+        Type  = 'DWORD'
+    }
+    $aiPolicies += $obj
+    $obj = [PSCustomObject]@{
+        Name  = 'LetAppsAccessForegroundText'
+        Hive  = 'HKLM'
+        Key   = 'SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
+        Value = @('2', '0')[$revert]
+        Type  = 'DWORD'
+    }
+    $aiPolicies += $obj
+
+    $obj = [PSCustomObject]@{
+        Name  = 'SetCopilotHardwareKey'
+        Hive  = 'HKCU'
+        Key   = 'SOFTWARE\Policies\Microsoft\Windows\CopilotKey'
+        Value = @(' ', 'Microsoft.Copilot_8wekyb3d8bbwe!App')[$revert]
+        Type  = 'SZ'
+    }
+    $aiPolicies += $obj
+    #hide copilot ads in settings home page 
+    $obj = [PSCustomObject]@{
+        Name  = 'DisableConsumerAccountStateContent'
+        Hive  = 'HKLM'
+        Key   = 'SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+        Value = @('1', '0')[$revert]
+        Type  = 'DWORD'
+    }
+    $aiPolicies += $obj
+    $obj = [PSCustomObject]@{
+        Name  = 'DisableCopilotPinScreen'
+        Hive  = 'HKLM'
+        Key   = 'SOFTWARE\Policies\Microsoft\Windows\CloudContent'
+        Value = @('1', '0')[$revert]
+        Type  = 'DWORD'
+    }
+    $aiPolicies += $obj
+
+    #disable ai image creator in paint
+    #applying this policy causes paint to not open and none of the other policies actually do anything, nice one ms
+    #additonal context: when the disable image creator policy is enabled mspaint.exe checks this policy and produces an event log error then exits...
+    #seems to be fixed in 26200.8328
+    #these still do nothing
+    #'DisableCocreator' 
+    #'DisableGenerativeFill' 
+    $obj = [PSCustomObject]@{
+        Name  = 'DisableImageCreator'
+        Hive  = 'HKLM'
+        Key   = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'
+        Value = @('1', '0')[$revert]
+        Type  = 'DWORD'
+    }
+    $aiPolicies += $obj
+
     foreach ($policy in $aiPolicies) {
         #apply each policy to registry and pol file (reflects exact behavior when doing these manually through gpedit)
         Reg.exe add "$($policy.Hive)\$($policy.Key)" /v "$($policy.Name)" /t REG_DWORD /d $policy.Value /f *>$null
-        Edit-PolFile -Hive $policy.Hive -Key $policy.Key -Action Add -ValueName $policy.Name -Type DWORD -Value $policy.Value
+        Edit-PolFile -Hive $policy.Hive -Key $policy.Key -Action Add -ValueName $policy.Name -Type $policy.Type -Value $policy.Value
     }
 
     #set for local machine and current user to be sure
@@ -1301,9 +1373,6 @@ function Disable-Registry-Keys {
     Reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\M365Copilot' /v 'IsCompanionWindowAvailable' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     Reg.exe add 'HKU\S-1-5-18\Software\Microsoft\Copilot' /v 'InstallerPinned' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     Reg.exe add 'HKU\.DEFAULT\Software\Microsoft\Copilot' /v 'InstallerPinned' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
-    #remove copilot from search
-    Write-Status -msg "$(@('Disabling', 'Enabling')[$revert]) Copilot In Windows Search..."
-    Reg.exe add 'HKCU\SOFTWARE\Policies\Microsoft\Windows\Explorer' /v 'DisableSearchBoxSuggestions' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
     #disable copilot in edge
     Write-Status -msg "$(@('Disabling', 'Enabling')[$revert]) Copilot In Edge..."
     #keeping depreciated policies incase user has older versions of edge
@@ -1401,6 +1470,7 @@ function Disable-Registry-Keys {
     }
    
     #disable office ai with group policy
+    Write-Status -msg "$(@('Disabling', 'Enabling')[$revert]) AI in Office Apps..."
     Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\office\16.0\common\ai\training\general' /v 'disabletraining' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
     Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\office\16.0\common\ai\training\specific\adaptivefloatie' /v 'disabletrainingofadaptivefloatie' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
     Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\office\16.0\common' /v 'copilotdevicecodetabpreinstall' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
@@ -1446,6 +1516,7 @@ function Disable-Registry-Keys {
     Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\office\16.0\common\ai\contentsafety\specific\summarizationwithreferences' /v 'disablecontentsafety' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
     Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\office\16.0\common\ai\contentsafety\specific\texttotable' /v 'disablecontentsafety' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
     #ai consent store
+    Write-Status -msg "$(@('Disabling', 'Enabling')[$revert]) AI in Consent Store..."
     Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\generativeAI' /v 'Value' /t REG_SZ /d @('Deny', 'Allow')[$revert] /f *>$null
     New-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\generativeAI' -Name 'LastSetTime' -Value (Get-Date).ToFileTime() -Force | Out-Null
     Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\systemAIModels' /v 'Value' /t REG_SZ /d @('Deny', 'Allow')[$revert] /f *>$null
@@ -1465,8 +1536,6 @@ function Disable-Registry-Keys {
     }
     #disable additional keys
     Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings' /v 'AutoOpenCopilotLargeScreens' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
-    Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' /v 'LetAppsAccessGenerativeAI' /t REG_DWORD /d @('2', '1')[$revert] /f *>$null
-    Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' /v 'LetAppsAccessSystemAIModels' /t REG_DWORD /d @('2', '1')[$revert] /f *>$null
     Reg.exe add 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsCopilot' /v 'AllowCopilotRuntime' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     Reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband\AuxilliaryPins' /v 'CopilotPWAPin' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     Reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband\AuxilliaryPins' /v 'RecallPin' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
@@ -1484,38 +1553,26 @@ function Disable-Registry-Keys {
         Reg.exe add "$sid\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband\AuxilliaryPins" /v 'RecallPin' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     }
     #disable ask copilot (taskbar search)
+    Write-Status -msg "$(@('Disabling', 'Enabling')[$revert]) Taskbar Companion..."
     Reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' /v 'TaskbarCompanion' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     #this branded key is blocked by the user choice driver too bad ms was very lazy and hardcoded a list of exe's not allowed to edit this key
     #workaround for any key blocked by user choice driver: rename reg.exe to something else
     Copy-Item (Get-Command reg.exe).Source .\reg1.exe -Force -ErrorAction SilentlyContinue
     & .\reg1.exe add 'HKCU\Software\Microsoft\Windows\Shell\BrandedKey' /v 'BrandedKeyChoiceType' /t REG_SZ /d @('Search', 'App')[$revert] /f *>$null
     & .\reg1.exe add 'HKCU\Software\Microsoft\Windows\Shell\BrandedKey' /v 'AppAumid' /t REG_SZ /d @(' ', 'Microsoft.Copilot_8wekyb3d8bbwe!App')[$revert] /f *>$null
-    Reg.exe add 'HKCU\SOFTWARE\Policies\Microsoft\Windows\CopilotKey' /v 'SetCopilotHardwareKey' /t REG_SZ /d @(' ', 'Microsoft.Copilot_8wekyb3d8bbwe!App')[$revert] /f *>$null
     Remove-Item .\reg1.exe -Force -ErrorAction SilentlyContinue
     #disable recall customized homepage 
     Reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\SettingSync\WindowsSettingHandlers' /v 'A9HomeContentEnabled' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     #disable typing data harvesting for ai training 
+    Write-Status -msg "$(@('Disabling', 'Enabling')[$revert]) Typing Insights..."
     Reg.exe add 'HKCU\Software\Microsoft\InputPersonalization' /v 'RestrictImplicitInkCollection' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
     Reg.exe add 'HKCU\Software\Microsoft\InputPersonalization' /v 'RestrictImplicitTextCollection' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
     Reg.exe add 'HKCU\Software\Microsoft\InputPersonalization\TrainedDataStore' /v 'HarvestContacts' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
     Reg.exe add 'HKCU\Software\Microsoft\Windows\CurrentVersion\CPSS\Store\InkingAndTypingPersonalization' /v 'Value' /t REG_DWORD /d @('0', '1')[$revert] /f *>$null
-    #hide copilot ads in settings home page 
-    Reg.exe add 'HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent' /v 'DisableConsumerAccountStateContent' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
     #disable office hub startup
     Reg.exe add 'HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\Microsoft.MicrosoftOfficeHub_8wekyb3d8bbwe\WebViewHostStartupId' /v 'State' /t REG_DWORD /d @('1', '2')[$revert] /f *>$null
-    #disable ai image creator in paint
-    Write-Status -msg "$(@('Disabling', 'Enabling')[$revert]) Image Creator In Paint..."
-
-    #applying this policy causes paint to not open and none of the other policies actually do anything, nice one ms
-    #additonal context: when the disable image creator policy is enabled mspaint.exe checks this policy and produces an event log error then exits...
-    #seems to be fixed in 26200.8328
-    Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint' /v 'DisableImageCreator' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
-
-    #these still do nothing
-    #Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint' /v 'DisableCocreator' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
-    #Reg.exe add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint' /v 'DisableGenerativeFill' /t REG_DWORD /d @('1', '0')[$revert] /f *>$null
-    
     # disable experimental agentic features
+    Write-Status -msg "$(@('Disabling', 'Enabling')[$revert]) Experimental Agentic Features..."
     Reg.exe add 'HKLM\SYSTEM\CurrentControlSet\Services\IsoEnvBroker' /v 'Start' /t REG_DWORD /d @('4', '3')[$revert] /f *>$null
     Reg.exe add 'HKLM\SYSTEM\CurrentControlSet\Services\IsolationSession' /v 'Start' /t REG_DWORD /d @('4', '3')[$revert] /f *>$null
     Reg.exe add 'HKLM\SYSTEM\CurrentControlSet\Services\IsoSessionCore' /v 'Start' /t REG_DWORD /d @('4', '3')[$revert] /f *>$null
@@ -1538,6 +1595,7 @@ function Disable-Registry-Keys {
 
     #disable ai context menu extensions
     #these clsids are not always the same despite what most people seem to think when using this method so we need to get them for the user
+    Write-Status -msg "$(@('Disabling', 'Enabling')[$revert]) AI Context Menu Extensions..."
     if ($revert) {
         $keys = Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked' -ErrorAction SilentlyContinue  | Get-Member -ErrorAction SilentlyContinue | Where-Object { $_.Definition -like '*copilot*' -or $_.Definition -like '*designer*' }
         if ($keys) {
@@ -6033,6 +6091,7 @@ else {
                 'AppActions.exe'
                 'M365Copilot.exe'
                 'm365copilot_autostarter.exe'
+                'copilotapp.exe'
             )
             foreach ($procName in $aiProcesses) {
                 taskkill /im $procName /f *>$null
