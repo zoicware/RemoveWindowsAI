@@ -1,4 +1,4 @@
-# Remove Windows Ai
+# Remove Windows AI
 ## Why?
 In Windows 11 22H2 Microsoft began adding AI features like Copilot and Recall. Since then, additional AI driven components have been added, many of which have never been publicly documented. This script aims to remove ALL of these features to improve user experience, privacy and security. 
 
