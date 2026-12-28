@@ -2413,6 +2413,72 @@ public class TaskbarUnpinByAumid {
             
         }
     }
+
+    #remove ai hub tab from ms store
+    #this will get reset when running wsreset or if stores cache gets refreshed maybe by an update but cache expiry time is set to 2099 so this should mitigate it getting overwritten
+    function Remove-AIHub {
+        param(
+            $userCache
+        )
+
+        $files = Get-ChildItem -Path $userCache -File -Recurse
+        
+        foreach ($file in $files) {
+            #find the correct json file that contains the sidebar cache
+            if (!(Select-String -Path $file.FullName -Pattern '"Path":"/pages/chrome?' -SimpleMatch -Quiet)) {
+                continue
+            }
+        
+            $data = Get-Content -Path $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($response in $data) {
+                if ($response.Path -notlike '/pages/chrome*') {
+                    continue
+                }
+        
+                foreach ($area in $response.Payload.PageObject.RootModule.Modules) {
+                    foreach ($region in $area.Modules) {
+                        if ($region.Id -eq 'regionOfActionLinks') {
+                            #remove the ai hub sidebar link
+                            $region.Modules = @($region.Modules | Where-Object { $_.Id -ne 'aihub' })
+                        }
+                    }
+                }
+                #set the cache expiry time far in the future so this doesnt get overwritten 
+                $response.ExpiryUtc = '2099-01-01T00:00:00Z'
+            }
+        
+            $json = ConvertTo-Json -InputObject @($data) -Depth 100 -Compress
+            [System.IO.File]::WriteAllText($file.FullName, $json)
+            Write-Status -msg 'Removed AI Hub from Microsoft Store...'
+        }
+    }
+    
+    if (!$revert) {
+        Stop-Process -Name 'WinStore.App' -Force -ErrorAction SilentlyContinue
+        $cacheDir = "$env:LOCALAPPDATA\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalCache\perUserCache_*"
+        $userCache = Resolve-Path $cacheDir | Where-Object { $_.Path -notlike '*Global*' }
+
+        if ($userCache) {
+            Remove-AIHub -userCache $userCache
+        }
+        else {
+            Write-Status -msg 'Microsoft Store cache NOT found!' -warningOutput
+            Write-Status -msg 'Opening Store to create cache...' -warningOutput
+
+            Start-Process explorer.exe -ArgumentList 'ms-windows-store:'
+            do {
+                $storeCache = Resolve-Path $cacheDir | Where-Object { $_.Path -notlike '*Global*' }
+                Start-Sleep 1
+            }while (!$storeCache)
+
+            Stop-Process -Name 'WinStore.App' -Force -ErrorAction SilentlyContinue
+            Remove-AIHub -userCache $storeCache
+        }
+    }
+    else {
+        Write-Status -msg 'Resetting Microsoft Store Cache...'
+        Start-Process WSReset.exe -WindowStyle Hidden
+    }
     
     #force policy changes
     Write-Status -msg 'Applying Registry Changes...'
