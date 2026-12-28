@@ -4067,12 +4067,14 @@ function Remove-AI-Files {
             "$env:windir\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\VisualAssistExe.exe"
             "$env:windir\SystemApps\MicrosoftWindows.Client.CBS_cw5n1h2txyewy\VisualAssistExe.dll"
         )
+        #grab the "yes" character for the users system since this can be different depending on lang 
+        $yesChar = (cmd.exe /c 'choice.exe <nul 2>nul')[1]
 
         Write-Status -msg 'Removing App Actions Files...'
         foreach ($path in $paths) {
             if (Test-Path $path) {
                 if ((Get-Item $path).PSIsContainer) {
-                    takeown /f "$path" /r /d Y *>$null
+                    takeown /f "$path" /r /d $yesChar *>$null
                     icacls "$path" /grant *S-1-5-32-544:F /t *>$null
                     Remove-Item "$path" -Force -Recurse -ErrorAction SilentlyContinue
                 }
