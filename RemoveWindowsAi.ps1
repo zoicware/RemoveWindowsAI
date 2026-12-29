@@ -512,7 +512,7 @@ function Set-UwpAppRegistryEntry {
     $max = 30
     $attempts = 0
     
-    Stop-Process -Name $ProcessToStop -Force -ErrorAction SilentlyContinue 
+    if ($ProcessToStop) { Stop-Process -Name $ProcessToStop -Force -ErrorAction SilentlyContinue }
     # do while is needed here because wait-process in this case is not working maybe cause its just a trash function lol
     # using microsofts own example found in the docs does not work 
     # https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/wait-process?view=powershell-7.5#example-1-stop-a-process-and-wait
@@ -4934,6 +4934,29 @@ function install-photoslegacy {
             else {
                 Write-status -msg "Can't find PhotosLegacy Installer" -errorOutput
             }
+        }
+        finally {
+            #patch photos legacy's settings.dat file to work on latest win builds after newest photos app rework
+            $settingsDat = "$env:LOCALAPPDATA\Packages\Microsoft.PhotosLegacy_8wekyb3d8bbwe\Settings\settings.dat"
+            $max = 30
+            while (!(Test-Path $settingsDat) -and $max -le 0) {
+                Start-Sleep 0.5
+                $max--
+            }
+            if ($max -le 0) {
+                Write-Status -msg "Max wait reached when attempting to patch Photos Legacy's settings.dat file!" -errorOutput
+            }
+            else {
+                Write-Status -msg 'Patching Photos Legacy to work with latest Photos App...'
+                $setting = [PSCustomObject]@{
+                    Name  = 'MediaDBCopied'
+                    Path  = 'LocalState'
+                    Value = '1'
+                    Type  = '5f5e10b'
+                }
+                Set-UwpAppRegistryEntry -FilePath $settingsDat -settings $setting 
+            }
+            
         }
         
     }
