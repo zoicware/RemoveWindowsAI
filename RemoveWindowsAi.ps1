@@ -737,7 +737,7 @@ public static class PolHandler {
 
         'Add' {
             if (-not $Type) { throw "'-Type' is required when Action is 'Add'" }
-            if (-not $Value -and $Value -ne '0') { throw "'-Value' is required when Action is 'Add'" }
+            if (!$PSBoundParameters.ContainsKey('Value')) { throw "'-Value' is required when Action is 'Add'" }
 
             $rec = [PolRec]::new()
             $rec.Key = $Key
@@ -1312,7 +1312,7 @@ function Disable-Registry-Keys {
         Name  = 'SetCopilotHardwareKey'
         Hive  = 'HKCU'
         Key   = 'SOFTWARE\Policies\Microsoft\Windows\CopilotKey'
-        Value = @(' ', 'Microsoft.Copilot_8wekyb3d8bbwe!App')[$revert]
+        Value = @('', 'Microsoft.Copilot_8wekyb3d8bbwe!App')[$revert]
         Type  = 'SZ'
     }
     $aiPolicies += $obj
@@ -1352,8 +1352,14 @@ function Disable-Registry-Keys {
 
     foreach ($policy in $aiPolicies) {
         #apply each policy to registry and pol file (reflects exact behavior when doing these manually through gpedit)
-        Reg.exe add "$($policy.Hive)\$($policy.Key)" /v "$($policy.Name)" /t REG_DWORD /d $policy.Value /f *>$null
         Edit-PolFile -Hive $policy.Hive -Key $policy.Key -Action Add -ValueName $policy.Name -Type $policy.Type -Value $policy.Value
+        if ($policy.Name -eq 'SetCopilotHardwareKey') {
+            #value needs to be a space/empty string for reg.exe ' ' but null '' for pol file
+            Reg.exe add "$($policy.Hive)\$($policy.Key)" /v "$($policy.Name)" /t REG_SZ /d @(' ', 'Microsoft.Copilot_8wekyb3d8bbwe!App')[$revert] /f *>$null
+        }
+        else {
+            Reg.exe add "$($policy.Hive)\$($policy.Key)" /v "$($policy.Name)" /t REG_DWORD /d $policy.Value /f *>$null
+        }
     }
 
     #set for local machine and current user to be sure
