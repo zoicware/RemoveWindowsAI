@@ -2459,31 +2459,34 @@ public class TaskbarUnpinByAumid {
         }
     }
     
-    if (!$revert) {
-        Stop-Process -Name 'WinStore.App' -Force -ErrorAction SilentlyContinue
-        $cacheDir = "$env:LOCALAPPDATA\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalCache\perUserCache_*"
-        $userCache = Resolve-Path $cacheDir | Where-Object { $_.Path -notlike '*Global*' }
+    $cacheDir = "$env:LOCALAPPDATA\Packages\Microsoft.WindowsStore_8wekyb3d8bbwe\LocalCache"
+    if (Test-Path $cacheDir) {
+        if (!$revert) {
+            Stop-Process -Name 'WinStore.App' -Force -ErrorAction SilentlyContinue
+            $userCache = Resolve-Path "$cacheDir\perUserCache_*" | Where-Object { $_.Path -notlike '*Global*' } 
 
-        if ($userCache) {
-            Remove-AIHub -userCache $userCache
+            if ($userCache) {
+                Remove-AIHub -userCache $userCache
+            }
+            else {
+                Write-Status -msg 'Microsoft Store cache NOT found!' -warningOutput
+                Write-Status -msg 'Opening Store to create cache...' -warningOutput
+
+                Start-Process explorer.exe -ArgumentList 'ms-windows-store:'
+                do {
+                    $storeCache = Resolve-Path "$cacheDir\perUserCache_*" | Where-Object { $_.Path -notlike '*Global*' }
+                    Start-Sleep 1
+                }while (!$storeCache)
+
+                Stop-Process -Name 'WinStore.App' -Force -ErrorAction SilentlyContinue
+                Remove-AIHub -userCache $storeCache
+            }
+        
         }
         else {
-            Write-Status -msg 'Microsoft Store cache NOT found!' -warningOutput
-            Write-Status -msg 'Opening Store to create cache...' -warningOutput
-
-            Start-Process explorer.exe -ArgumentList 'ms-windows-store:'
-            do {
-                $storeCache = Resolve-Path $cacheDir | Where-Object { $_.Path -notlike '*Global*' }
-                Start-Sleep 1
-            }while (!$storeCache)
-
-            Stop-Process -Name 'WinStore.App' -Force -ErrorAction SilentlyContinue
-            Remove-AIHub -userCache $storeCache
+            Write-Status -msg 'Resetting Microsoft Store Cache...'
+            Start-Process WSReset.exe -WindowStyle Hidden
         }
-    }
-    else {
-        Write-Status -msg 'Resetting Microsoft Store Cache...'
-        Start-Process WSReset.exe -WindowStyle Hidden
     }
     
     #force policy changes
