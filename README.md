@@ -190,7 +190,9 @@ https://github.com/zoicware/RemoveWindowsAI/commits/main/
 
 If you would like to support my work consider donating :)
 
-[!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/zoicware)
+<a href="https://www.buymeacoffee.com/YOUR_NAME">
+  <img src="https://cdn.buymeacoffee.com/buttons/v2/default-orange.png" alt="Buy Me A Coffee" height="41">
+</a>
 
 
 ### Join The Discord
